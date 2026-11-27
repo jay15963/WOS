@@ -47,7 +47,7 @@ export function installTowns(game) {
   T.canReach = (a, b) => canReach(realm, a, b);
   T.npcLevel = (sid) => (realm?.settlements[sid] ? realmNpcLevel(game, realm.settlements[sid]) : 1); // (phase 2: the people's level, §7b)
   T.resync = (ids) => resyncPieces(game, ids);
-  T.ready = (sid, near = 2) => townReady(game, sid, near); // (phase 2 / tests: the place is all made here)
+  T.ready = (sid, near = 2) => T._notReady !== sid && townReady(game, sid, near); // (phase 2 / tests: the place is all made here — _notReady: a test hook, that place never is)
   T.townChunks = realm ? new Set([...realmIndex(realm)].filter(([, e]) => e.s.length).map(([c]) => c)) : new Set();
   w.towns = T;
   if (!realm) return T;

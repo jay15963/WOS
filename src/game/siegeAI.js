@@ -35,9 +35,12 @@ import { setPhase, shout, repelled, finishForce } from './warfare.js';
 import { allPlayers, inAnyView } from './players.js';
 import { BALLISTA } from './ballista.js';
 import { facingFrom } from './physics.js';
+import { WAR as RW, powerOf, wallKind } from './content/war.js';
+import { SIDES as SIDES_C, siegeVerdict } from './command.js';
 
 const r2 = (v) => Math.round(v * 100) / 100;
-const SIDES = [[0, 1], [-1, 0], [0, -1], [1, 0]]; // (= siege.js DIR: rot r's front)
+const SIDES = SIDES_C; // (= siege.js DIR: rot r's front — game/command.js: an army row's sd is an index of it)
+const sideIdx = (side) => SIDES.findIndex(([x, y]) => side && x === side[0] && y === side[1]);
 const rotFacing = (dx, dy) => SIDES.findIndex(([x, y]) => x === dx && y === dy);
 const ARCH_REACH = (lv) => 13 * (1 + 0.2 * (lv | 0)) + 1.5; // (npc.js: archerRange × heightK; + a margin)
 
@@ -46,11 +49,15 @@ export function siegeSetup(game, F, spec) {
   const s = game.towns.realm.settlements[spec.sid];
   const at = spec.at || [s.x + s.r + 40, s.y];
   // (have / ph / hrs0: a siege 3a hands over — what it built by numbers stands at once)
-  F.sg = { sid: spec.sid, at, want: spec.eng || null, have: spec.have ? { ...spec.have } : null, ph: spec.ph || null, hrs0: spec.hrs || 0, plan: null, tries: 0, t: 0, camp: [], jobs: [], made: 0, capT: 0, shots: 0, breach: null, gateDown: false, rampDown: false, climbed: 0, onWall: 0 };
-  F.anchor = { x: at[0], y: at[1] };
-  const dx = s.x - at[0], dy = s.y - at[1], d = Math.hypot(dx, dy) || 1;
+  // (sd: the side of the walls 3a chose — realms.js chooseSide; from: where the soldiers stand — a column that arrived here
+  //  walks round the walls to its camp, it does not start there)
+  const sd = Number.isInteger(spec.sd) && spec.sd >= 0 && spec.sd <= 3 ? spec.sd : -1;
+  F.sg = { sid: spec.sid, at, sd, want: spec.eng || null, have: spec.have ? { ...spec.have } : null, ph: spec.ph || null, hrs0: spec.hrs || 0, plan: null, tries: 0, t: 0, camp: [], jobs: [], made: 0, capT: 0, shots: 0, breach: null, gateDown: false, rampDown: false, climbed: 0, onWall: 0, nrT: 0, vT: 0, ev: null };
+  const p0 = Array.isArray(spec.from) && spec.from.every(Number.isFinite) ? spec.from : at;
+  F.anchor = { x: p0[0], y: p0[1] };
+  const dx = s.x - p0[0], dy = s.y - p0[1], d = Math.hypot(dx, dy) || 1;
   F.face = { x: dx / d, y: dy / d }; F.fx = F.face.x; F.fy = F.face.y;
-  F.x = at[0]; F.y = at[1];
+  F.x = p0[0]; F.y = p0[1];
   F.phase = 'march';
   F.slotOf = (u) => slotOf(F, u);
   F.rear = () => [F.anchor.x - F.face.x * 8, F.anchor.y - F.face.y * 8];
@@ -115,11 +122,18 @@ function plan(game, F) {
       if (got) trebs.push({ target: p, ...got });
     }
     const face = nx * A.x + ny * A.y;
-    Q.cands.push({ side, onSide, ram, towers, trebs, score: face * 1.2 + (ram ? 1.1 : 0) + (tower ? 1 : 0) + (towers.length > 1 ? 0.35 : 0) + (trebs.length ? 0.9 : 0) });
+    // (the side 3a chose — sd: +4 when it has a lane; each archer post on the walls that reaches where a pushed engine's
+    //  crew stands at the wall: −0.15)
+    const lanes2 = [ram, ...towers].filter(Boolean), sdOk = G.sd >= 0 && sideIdx(side) === G.sd && (lanes2.length || trebs.length);
+    let cover = 0;
+    for (const l of lanes2) { const ex = l.end[0] + l.fw / 2, ey = l.end[1] + l.fh / 2; for (const wp of S.posts.walls) if (Math.hypot(wp.x - ex, wp.y - ey) < ARCH_REACH(wp.lv)) cover++; }
+    Q.cands.push({ side, onSide, ram, towers, trebs, cover, score: face * 1.2 + (ram ? 1.1 : 0) + (tower ? 1 : 0) + (towers.length > 1 ? 0.35 : 0) + (trebs.length ? 0.9 : 0) + (sdOk ? 4 : 0) - 0.15 * cover });
     return null;
   }
   // the best side
-  const best = Q.cands.slice().sort((a, b) => b.score - a.score)[0];
+  // (a side with no room for its camp or its workshop is not tried again: the next best — the +4 of the side 3a chose
+  //  never keeps a plan failing there)
+  const best = Q.cands.filter((c) => !G.bad?.has(sideIdx(c.side))).sort((a, b) => b.score - a.score)[0];
   if (!best) { G.pp = null; return null; }
   const { side, onSide, trebs } = best, [nx, ny] = side, tx = -ny, ty = nx;
   let { ram } = best;
@@ -129,6 +143,14 @@ function plan(game, F) {
   // the camp: out of everything's reach on that side, toward the army
   const dl = Math.hypot(nx + A.x * 0.5, ny + A.y * 0.5) || 1, dir = { x: (nx + A.x * 0.5) / dl, y: (ny + A.y * 0.5) / dl };
   let camp = null;
+  // (the army's row at a camp raised here before — a siege of 3a on its side, sd, taken up again: the same camp)
+  {
+    const ax = G.at[0] - C.x, ay = G.at[1] - C.y, ad = Math.hypot(ax, ay) || 1;
+    if (G.sd >= 0 && sideIdx(side) === G.sd && (ax * nx + ay * ny) / ad > 0.7 && ad >= s.r + 12 + pad + cr - 0.5 && ad < s.r + 150 && outOfReach(G.at[0], G.at[1], pad + cr)) {
+      const q = solNear(game, G.at[0], G.at[1], 2);
+      if (q && openArea(game, q[0], q[1], 3)) camp = { x: q[0], y: q[1] };
+    }
+  }
   for (let D = s.r + 12 + pad + cr; D < s.r + 150 && !camp; D += 2) {
     for (const da of [0, 0.2, -0.2, 0.42, -0.42, 0.65, -0.65]) {
       const c = Math.cos(da), sn = Math.sin(da), ux = dir.x * c - dir.y * sn, uy = dir.x * sn + dir.y * c;
@@ -138,7 +160,8 @@ function plan(game, F) {
       if (q && openArea(game, q[0], q[1], 3)) { camp = { x: q[0], y: q[1] }; break; }
     }
   }
-  if (!camp) { G.pp = null; G.tries += 10; return null; }
+  const badSide = (what) => { (G.bad || (G.bad = new Set())).add(sideIdx(side)); why('lado ' + side, what); G.pp = null; G.tries += 10; return null; };
+  if (!camp) return badSide('sem acampamento');
   // the workshop: in the middle of the engines' spots (a little further out), every engine within 15.5 tiles of it
   const eng = [ram, ...towers, ...trebs].filter(Boolean);
   const wsRot = nx ? 1 : 0;
@@ -151,7 +174,7 @@ function plan(game, F) {
     }
   }
   if (!ws) ws = spotFor(game, 'siege_workshop', camp.x - dir.x * (cr + 4) - 1.5, camp.y - dir.y * (cr + 4) - 1, wsRot, 6, null, eng);
-  if (!ws) { G.pp = null; G.tries += 10; return null; }
+  if (!ws) return badSide('sem oficina');
   wsC = [ws.tx + ws.fw / 2, ws.ty + ws.fh / 2];
   const nearWs = (q) => q && Math.hypot(q.tx + q.fw / 2 - wsC[0], q.ty + q.fh / 2 - wsC[1]) <= 15.5;
   const jobs = [{ type: 'siege_workshop', tx: ws.tx, ty: ws.ty, rot: wsRot, v: 0, p: 0, id: null, role: 'ws' }];
@@ -233,20 +256,36 @@ function laneFor(game, type, p, side, s, L) {
 }
 
 // ---------- every force tick (0.5 s) ----------
+const NOT_READY = 90; // s: a place still not made here this long — 3a takes its siege back to the numbers (realms.js liveCheck)
+const VERDICT_EVERY = 10; // s: the siege's verdict on the ground (game/command.js siegeVerdict — the rules 3a plays by)
+const GO_BOMB = 30; // s of bombardment before the assault, once the ram and the towers are ready
+const RETREAT_T = 45; // s: a siege's retreat on the ground at most (its soldiers run off from the camp; then the column goes home)
+const SYNC_MAX = 45; // s of assault at most that a pushed engine waits for the slowest (the ram and the towers reach the wall together)
 export function siegeTick(game, F) {
   const G = F.sg, dt = WAR.tick;
   G.t += dt;
   if (!G.plan && F.phase !== 'retreat') {
+    // (the ready gate: the place not all made here yet — it waits, no try counted; an army's siege that waits NOT_READY s
+    //  goes back to the numbers — never a retreat of its own for that)
+    if (!G.pp && !(game.towns.ready?.(G.sid) && game.people)) {
+      G.nrT += dt;
+      if (G.nrT > NOT_READY && F.army) F.handBack = 'ready';
+      formationAt(game, F, F.anchor.x, F.anchor.y, F.face.x, F.face.y, 0);
+      return;
+    }
     G.plan = plan(game, F);
-    if (!G.plan) { if (++G.tries > 120) { setPhase(game, F, 'retreat'); } formationAt(game, F, F.anchor.x, F.anchor.y, F.face.x, F.face.y, 0); return; }
+    if (!G.plan) { if (++G.tries > 120) { if (F.army) F.handBack = 'plan'; else setPhase(game, F, 'retreat'); } formationAt(game, F, F.anchor.x, F.anchor.y, F.face.x, F.face.y, 0); return; }
     const P = G.plan;
     F.face = { x: -P.A.x, y: -P.A.y }; F.fx = F.face.x; F.fy = F.face.y;
     G.ffV = flowSig(game, F); G.ffT = game.worldTime;
     P.ff.want(P.goals, G.ffV);
     F.ff = P.ff;
     adoptEngines(game, F);
+    // (3a: the camp it raises and the side it attacks, once — its row stands at that camp, its numbers hit that side)
+    if (F.army) { try { game.realms?.report?.(F.id, { kind: 'siege', camp: [r2(P.camp.x), r2(P.camp.y)], sd: sideIdx(P.side) }); } catch (e) { console.error(e); } }
   }
   const P = G.plan;
+  if (P) moraleEvents(game, F);
   // keep the flow field fresh when the structures change (a gate broken, a breach), at most every 2 s
   if (P && game.worldTime - G.ffT > 2) { const sg = flowSig(game, F); if (sg !== G.ffV) { G.ffV = sg; G.ffT = game.worldTime; P.ff.want(P.goals, sg); } }
   const ents = [...F.live.values()].filter((m) => !m.dead);
@@ -257,9 +296,11 @@ export function siegeTick(game, F) {
       if (G.ph && G.ph !== 'camp') { F.anchor.x = P.camp.x; F.anchor.y = P.camp.y; setPhase(game, F, 'camp'); break; }
       const dx = P.camp.x - F.anchor.x, dy = P.camp.y - F.anchor.y, d = Math.hypot(dx, dy);
       if (d > 3) {
-        const s = Math.min(d, WAR.speed.march * dt), lag = laggers(F);
-        if (lag < 0.4) { F.anchor.x += (dx / d) * s; F.anchor.y += (dy / d) * s; }
-        formationAt(game, F, F.anchor.x, F.anchor.y, dx / d, dy / d, 0, true);
+        // round the walls to its camp, never across the place: the next point on the arc at the camp's distance, 30° on
+        const [wx, wy] = arcTo(P, F.anchor, G), ex = wx - F.anchor.x, ey = wy - F.anchor.y, ed = Math.hypot(ex, ey) || 1;
+        const s = Math.min(ed, WAR.speed.march * dt), lag = laggers(F);
+        if (lag < 0.4) { F.anchor.x += (ex / ed) * s; F.anchor.y += (ey / ed) * s; }
+        formationAt(game, F, F.anchor.x, F.anchor.y, ex / ed, ey / ed, 0, true);
       } else { setPhase(game, F, 'camp'); shout(game, F, `O exército do Reino de ${F.name} acampa diante de ${P.s.name}`); }
       break;
     }
@@ -281,9 +322,12 @@ export function siegeTick(game, F) {
       campLife(game, F, ents);
       buildEngines(game, F, ents);
       bombard(game, F, ents);
+      // GO: ready — an opening on its side, or every ram and tower still standing built — and GO_BOMB s of bombardment
+      //  (at once with an opening); at breachWait it goes anyway
       const op = openingOnSide(game, F);
-      const pushReady = G.jobs.some((j) => (j.role === 'ram' || j.role === 'tower') && j.done);
-      if (op || (pushReady && F.t > 25) || F.t > WAR.siege.breachWait) setPhase(game, F, 'assault', op ? CRIES.breach : CRIES.charge);
+      const push = G.jobs.filter((j) => (j.role === 'ram' || j.role === 'tower') && !j.failed && !(j.id && j.done && !isEngineObj(game.world.objById.get(j.id))));
+      const ready = !!op || (push.length > 0 && push.every((j) => j.done));
+      if ((ready && (op || F.t >= GO_BOMB)) || F.t > WAR.siege.breachWait) setPhase(game, F, 'assault', op ? CRIES.breach : CRIES.charge);
       break;
     }
     case 'assault': {
@@ -307,16 +351,65 @@ export function siegeTick(game, F) {
       const bx = (P ? P.camp.x : F.anchor.x) + (P ? P.A.x : -F.face.x) * 40, by = (P ? P.camp.y : F.anchor.y) + (P ? P.A.y : -F.face.y) * 40;
       for (const m of ents) { m.job = null; if (m.order?.k !== 'flee') m.order = { k: 'flee', x: bx + ((m.soldier.i % 9) - 4) * 2, y: by + (((m.soldier.i / 9) | 0) % 4) * 2, fx: -(P ? P.A.x : 0), fy: -(P ? P.A.y : 0) }; }
       releaseEngines(game, F);
-      if (F.t > 45 || !ents.length) finishForce(game, F);
+      if (F.t > RETREAT_T || !ents.length) finishForce(game, F);
       break;
     }
   }
-  // the end of the siege: heavy losses / morale broken / too long → retreat
-  if (P && (F.phase === 'bombard' || F.phase === 'assault' || F.phase === 'build') && (F.dead >= F.n0 * WAR.siege.lossRetreat || F.morale < WAR.morale.routSiege || F.T > WAR.siege.maxT || F.n <= 2)) {
-    setPhase(game, F, 'retreat', CRIES.rout);
-    shout(game, F, `${P.s.name} resistiu! O exército do Reino de ${F.name} recua`);
-    repelled(game, F);
+  // the end of the siege: its verdict every VERDICT_EVERY s (game/command.js — the rules of 3a's siege hours, with the
+  // numbers on the ground: too few left, too weak for the walls after 6 hours, too long), too long on the ground, 2 left
+  if (P && (F.phase === 'march' || F.phase === 'camp' || F.phase === 'build' || F.phase === 'bombard' || F.phase === 'assault')) { // (planned: on its way to the camp too)
+    G.vT += dt;
+    let lift = F.T > WAR.siege.maxT || F.n <= 2;
+    if (!lift && G.vT >= VERDICT_EVERY) { G.vT = 0; G.verdict = siegeVerdict(liveVerdict(game, F)); lift = G.verdict === 'lift'; }
+    if (lift) {
+      setPhase(game, F, 'retreat', CRIES.rout);
+      shout(game, F, `${P.s.name} resistiu! O exército do Reino de ${F.name} recua`);
+      repelled(game, F);
+      // (3a at once — a verdict on the ground is final: the army goes home on the map now, its soldiers play the retreat)
+      //  (rt: the retreat it plays here first — the map's clock waits that long at the camp)
+      if (F.army && !F.settled) { F.settled = true; try { game.realms?.settle?.(F.id, { outcome: 'lifted', x: Math.round(F.x), y: Math.round(F.y), rt: RETREAT_T }); } catch (e) { console.error(e); } }
+    }
   }
+}
+// the numbers of a siege on the ground for its verdict (game/command.js siegeVerdict): the besiegers (an army's: its row less
+// the deaths not reported yet), the defence by 3a's numbers (garrison + watch — the guards felled come off it: gl), the walls
+// now (a breach on any side, the gate down, a tower's ramp down), the hours (an army's siege: 3a's hours + the time here; a
+// debug siege has no clock), the share left of what it set out with
+function liveVerdict(game, F) {
+  const G = F.sg, RR = game.realms, s = game.towns.realm.settlements[G.sid], wk = wallKind(s), SG = RW.siege;
+  const def = RR?.defense?.(G.sid), lv = RR?.armies?.get('g' + G.sid)?.lv || 1;
+  const ops = game.townDefense?.openings(G.sid) || [];
+  const open = wk === 'none' || ops.some((o) => !o.gate), gate = !!G.gateDown || ops.some((o) => o.gate), towers = !!G.rampDown;
+  const W = SG.wallK[wk] * (open && wk !== 'none' ? SG.breachK : gate ? SG.gateK : towers ? SG.towerK : 1);
+  const row = F.army ? RR?.armies?.get(F.id) : null, hl = (game.env?.dayLength || 780) / 24;
+  const n = row ? Math.max(0, row.n - Math.max(0, (F.dead | 0) - (F.repDead | 0))) : F.n;
+  return { aPow: powerOf(n, F.lv), dPow: powerOf(def ? def.n : 0, lv), W, open, gate, towers, hrs: row ? (G.hrs0 || 0) + F.T / hl : 0, share: row ? n / Math.max(1, row.n0) : F.n / Math.max(1, F.n0) };
+}
+// the next point of a column's way round the walls to its camp: waypoints on the arc at the camp's distance from the place's
+// middle, every 30° from the angle it set out at (G.arc: that angle and the way round — the shorter), each passed once
+// the column is within 3 tiles of it; the camp itself for the last 30°. (Fixed points, not a point 30° ahead of the
+// column: that one, chased, draws it in to cos 30° of the radius — under the walls' archers)
+function arcTo(P, a, G) {
+  const C = P.C, R = Math.hypot(P.camp.x - C.x, P.camp.y - C.y), aa = Math.atan2(a.y - C.y, a.x - C.x), ac = Math.atan2(P.camp.y - C.y, P.camp.x - C.x), st = Math.PI / 6;
+  const A = G.arc || (G.arc = { a0: aa, sg: Math.sign(angDiff(ac, aa)) || 1 });
+  const total = A.sg * angDiff(ac, A.a0), done = A.sg * angDiff(aa, A.a0) + 3 / Math.max(1, R);
+  const next = (Math.floor(Math.max(0, done) / st) + 1) * st;
+  if (total <= 0 || next >= total - 1e-3) return [P.camp.x, P.camp.y];
+  const q = A.a0 + A.sg * next;
+  return [C.x + Math.cos(q) * R, C.y + Math.sin(q) * R];
+}
+// the siege's heart (F.evMor, added to the force's morale — warfare.js morale): the gate down +15, a tower's ramp down +10, a
+// new breach on its side +10, an engine lost −10 (the general's fall: the force's own −30); it fades slowly
+function moraleEvents(game, F) {
+  const G = F.sg, P = G.plan, [nx, ny] = P.side;
+  const brs = (game.townDefense?.openings(G.sid) || []).filter((o) => !o.gate && o.fx * nx + o.fy * ny > 0.5).length;
+  const E = G.ev || (G.ev = { gate: !!G.gateDown, ramp: !!G.rampDown, open: brs, lost: new Set() });
+  let d = 0;
+  if (G.gateDown && !E.gate) { E.gate = true; d += 15; }
+  if (G.rampDown && !E.ramp) { E.ramp = true; d += 10; }
+  if (brs > E.open) { d += 10 * (brs - E.open); E.open = brs; }
+  for (const j of G.jobs) if (j.done && j.role !== 'ws' && j.id && !E.lost.has(j.id) && !isEngineObj(game.world.objById.get(j.id))) { E.lost.add(j.id); d -= 10; }
+  F.evMor = Math.max(-40, Math.min(40, (F.evMor || 0) * 0.995 + d));
 }
 // what the way in depends on: the structures, the town's state (pieces destroyed), its gates open or shut
 function flowSig(game, F) {
@@ -610,7 +703,20 @@ function openingOnSide(game, F) {
   return (game.townDefense?.openings(F.sg.sid) || []).find((o) => o.fx * nx + o.fy * ny > 0.5) || null;
 }
 function assault(game, F, ents) {
-  const G = F.sg, P = G.plan, used = new Set();
+  const G = F.sg, P = G.plan, used = new Set(), now = game.worldTime;
+  // (the ram and the towers reach the wall together: each pushed engine's speed measured — an EMA of its steps, 0.6 tiles / s
+  //  at first — its time to the wall; one whose time is 2 s shorter than the slowest's waits, for SYNC_MAX s at most)
+  let etaMax = 0;
+  const etaOf = (j, o) => (Math.abs(o.tx - j.end[0]) + Math.abs(o.ty - j.end[1])) / Math.max(0.1, j.vE ?? 0.6);
+  for (const j of G.jobs) {
+    if ((j.role !== 'ram' && j.role !== 'tower') || !j.done || j.over || j.back || j.docked || !j.end) continue;
+    const o = game.world.objById.get(j.id);
+    if (!isEngineObj(o)) continue;
+    const key = o.tx + ',' + o.ty;
+    if (j.posK !== key) { if (j.posK != null && j.movT != null && now - j.movT < 5 && now - j.movT > 0.05) j.vE = 0.7 * (j.vE ?? 0.6) + 0.3 * Math.min(3, 1 / (now - j.movT)); j.posK = key; j.movT = now; }
+    j.eta = etaOf(j, o);
+    etaMax = Math.max(etaMax, j.eta);
+  }
   // the ram and the tower: their crews push (the host steps them: siege.js hostPush), the ram strikes, the tower docks
   for (const j of G.jobs) {
     if ((j.role !== 'ram' && j.role !== 'tower') || !j.done || j.over) continue;
@@ -646,7 +752,9 @@ function assault(game, F, ents) {
     if (cur !== nxt && (ids.some(Boolean) || o.push)) game.net.emit('siege.set', { id: o.id, push: ids });
     const D = o._drive || (o._drive = new Map());
     for (const q of [...D.keys()]) if (q[0] === '~') D.delete(q); // (the players' own pushes stay: siege.drive)
-    for (const q of ids) if (q && q[0] === '~') D.set(q, j.back ? (o.rot + 2) & 3 : o.rot & 3); // (everyone pushes toward its front — backing out: the other way)
+    const hold = !j.back && !j.docked && j.eta != null && j.eta + 2 < etaMax && F.t < SYNC_MAX; // (it waits for the slowest)
+    j.hold = hold;
+    for (const q of ids) if (q && q[0] === '~') D.set(q, hold ? -1 : j.back ? (o.rot + 2) & 3 : o.rot & 3); // (everyone pushes toward its front — backing out: the other way)
     // the ram at the gate: blows
     if (j.role === 'ram' && !j.back) {
       const touch = frontTiles(o).some(([x, y]) => { const q = game.build.grid.main.get(game.world.idx(x, y)); return q && isGate(game, q); });
@@ -945,7 +1053,8 @@ export function siegeStatus(game, F) {
     planned: !!P, camp: P ? [r2(P.camp.x), r2(P.camp.y)] : null, side: P ? P.side : null, centre: P ? [r2(P.C.x), r2(P.C.y)] : null, assembly: P ? [r2(P.assembly.x), r2(P.assembly.y)] : null,
     plaza: P ? [r2(P.plaza.x), r2(P.plaza.y)] : null, campIds: (G.camp || []).slice(), shots: G.shots, gateDown: G.gateDown, rampDown: G.rampDown, climbed: G.climbed, onWall: G.onWall,
     capT: r2(G.capT), capAt: G.capAt || 0, capDef: G.capDef || 0, captured: !!G.captured, flowReady: !!P?.ff?.d,
-    jobs: (G.jobs || []).map((j) => ({ type: j.type, role: j.role, id: j.id, tx: j.tx, ty: j.ty, rot: j.rot, v: j.v, p: r2(j.p || 0), done: !!j.done, failed: !!j.failed, target: j.target || null, end: j.end || null, crew: j.crew ?? null, crewI: j.crewI || [], climbI: j.climbI || [] })),
+    sd: G.sd, sideI: P ? sideIdx(P.side) : -1, verdict: G.verdict || null, nrT: r2(G.nrT || 0), evMor: r2(F.evMor || 0), handBack: !!F.handBack,
+    jobs: (G.jobs || []).map((j) => ({ type: j.type, role: j.role, id: j.id, tx: j.tx, ty: j.ty, rot: j.rot, v: j.v, p: r2(j.p || 0), done: !!j.done, failed: !!j.failed, target: j.target || null, end: j.end || null, crew: j.crew ?? null, crewI: j.crewI || [], climbI: j.climbI || [], eta: j.eta != null ? r2(j.eta) : null, vE: j.vE != null ? r2(j.vE) : null, hold: !!j.hold, docked: !!j.docked })),
   };
 }
 export function siegeLoad() { /* (a saved siege is re-planned from its place and adopts the engines still standing: adoptEngines) */ }

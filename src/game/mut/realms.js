@@ -8,10 +8,12 @@
 //   own   Map sid → k  (a place taken: its kingdom now; the seed's s.k otherwise) · fallen Set k (kingdoms gone)
 //   armies Map id → army — the home army of every place ('g<sid>', state 'home': its garrison) and the armies in the
 //                field ('a<n>'): { id, k, home, n, n0, lv, state 'home'|'march'|'camp'|'siege'|'battle'|'retreat',
-//                target (sid | −1), mission 'attack'|'relief'|'return'|'', path { f (from sid), r [roadId, dir, …] },
+//                target (sid | −1), mission 'attack'|'relief'|'return'|'', path { f (from sid), r [roadId, dir, …]; w
+//                [x, y, …], s: a way of its own first, joining the route at s — a siege's camp round the walls },
 //                t0, d0, v (a march: worldTime and distance along the route at its start, tiles / s — the position is
 //                derived from the clock on every peer), x, y, eng [treb, cat, ram, tower], foe (army id), since, phase,
-//                bp (engine build points), hrs, dw, dn, bn, live, gd (its general fell on the ground: 1) }
+//                bp (engine build points), hrs, dw, dn, bn, live, gd (its general fell on the ground: 1), bx, by (a
+//                battle's centre), sd (a siege's side of the walls: −1, or an index of game/command.js SIDES) }
 //   scar  Map sid → worldTime  (a siege there ended: the walls stay broken for a while)
 //   news  [[n, day, hour×10, type, a, b, sid, x]]  the last WAR.news events (mural lists, notices)
 // Ops: realm.start · realm.day · realm.rel · realm.army · realm.wall · realm.capture · realm.fall
@@ -69,7 +71,7 @@ const ENG0 = () => [0, 0, 0, 0];
 export function homeArmy(game, sid, n = null) {
   const s = realmOf(game)?.settlements[sid];
   return { id: 'g' + sid, k: ownerOf(game, sid), home: sid, n: n == null ? Math.round(capOf(s) * WAR.init) : n, n0: 0, lv: 1, state: 'home', target: -1, mission: '', path: null,
-    t0: 0, d0: 0, v: 0, x: s.x, y: s.y, eng: ENG0(), foe: '', since: 0, phase: '', bp: 0, hrs: 0, dw: 0, dn: 0, bn: 0, live: 0, grp: '', gd: 0, bx: 0, by: 0 };
+    t0: 0, d0: 0, v: 0, x: s.x, y: s.y, eng: ENG0(), foe: '', since: 0, phase: '', bp: 0, hrs: 0, dw: 0, dn: 0, bn: 0, live: 0, grp: '', gd: 0, bx: 0, by: 0, sd: -1 };
 }
 export function cleanArmy(game, o) {
   if (!o || typeof o !== 'object' || typeof o.id !== 'string' || !/^[ga]\w{1,12}$/.test(o.id)) return null;
@@ -84,20 +86,27 @@ export function cleanArmy(game, o) {
   if (o.path && Array.isArray(o.path.r) && S[int(o.path.f, -1)]) {
     a.path = { f: int(o.path.f), r: o.path.r.slice(0, 120).map((v) => int(v)) };
     if (Array.isArray(o.path.c) && S[int(o.path.t, -1)]) { a.path.t = int(o.path.t); a.path.c = o.path.c.slice(0, 400).map((v) => int(v)); } // (across country: macro cells)
+    if (Array.isArray(o.path.w) && o.path.w.length >= 2) { const w = o.path.w.slice(0, 40).map((v) => r2(v)); a.path.w = w.slice(0, w.length & ~1); a.path.s = Math.max(0, r2(o.path.s)); } // (a way of its own first: a siege's camp round the walls to its road — game/realms.js goHome)
   }
   a.t0 = r2(o.t0); a.d0 = r2(o.d0); a.v = num(o.v); a.x = r2(o.x ?? a.x); a.y = r2(o.y ?? a.y);
   a.eng = Array.isArray(o.eng) ? [0, 1, 2, 3].map((i) => Math.max(0, int(o.eng[i]))) : ENG0();
   a.foe = str(o.foe, 14); a.since = r2(o.since); a.phase = str(o.phase, 16); a.bp = r2(o.bp); a.hrs = Math.max(0, int(o.hrs)); a.dw = Math.max(0, int(o.dw)); a.dn = Math.max(0, int(o.dn)); a.bn = Math.max(0, int(o.bn));
   a.live = o.live ? 1 : 0; a.grp = str(o.grp, 14); a.gd = o.gd ? 1 : 0; // (gd: its general fell on the ground — kept through hand-overs and saves)
   a.bx = r2(o.bx); a.by = r2(o.by); // (a battle's centre: each side deploys WAR.battle.gap / 2 from it — game/realms.js startBattle)
+  { const sd = int(o.sd, -1); a.sd = sd >= 0 && sd <= 3 ? sd : -1; } // (a siege's side of the walls: game/command.js SIDES — realms.js chooseSide)
   return a;
 }
-export const armyRow = (a) => ({ id: a.id, k: a.k, home: a.home, n: a.n, n0: a.n0, lv: a.lv, state: a.state, target: a.target, mission: a.mission, path: a.path ? (a.path.c ? { f: a.path.f, r: a.path.r.slice(), t: a.path.t, c: a.path.c.slice() } : { f: a.path.f, r: a.path.r.slice() }) : null,
-  t0: a.t0, d0: a.d0, v: a.v, x: a.x, y: a.y, eng: a.eng.slice(), foe: a.foe, since: a.since, phase: a.phase, bp: a.bp, hrs: a.hrs, dw: a.dw, dn: a.dn, bn: a.bn, live: a.live, grp: a.grp, gd: a.gd ? 1 : 0, bx: a.bx || 0, by: a.by || 0 });
+export const armyRow = (a) => ({ id: a.id, k: a.k, home: a.home, n: a.n, n0: a.n0, lv: a.lv, state: a.state, target: a.target, mission: a.mission, path: a.path ? pathRow(a.path) : null,
+  t0: a.t0, d0: a.d0, v: a.v, x: a.x, y: a.y, eng: a.eng.slice(), foe: a.foe, since: a.since, phase: a.phase, bp: a.bp, hrs: a.hrs, dw: a.dw, dn: a.dn, bn: a.bn, live: a.live, grp: a.grp, gd: a.gd ? 1 : 0, bx: a.bx || 0, by: a.by || 0, sd: a.sd >= 0 ? a.sd : -1 });
+function pathRow(p) {
+  const o = p.c ? { f: p.f, r: p.r.slice(), t: p.t, c: p.c.slice() } : { f: p.f, r: p.r.slice() };
+  if (p.w?.length) { o.w = p.w.slice(); o.s = p.s; }
+  return o;
+}
 // put an army in (keeps the derived route cache of the same path)
 function setArmy(game, a) {
   const R = realmsState(game), old = R.armies.get(a.id);
-  if (old && old._route && old.path && a.path && old.path.f === a.path.f && old.path.r.join() === a.path.r.join() && (old.path.c || []).join() === (a.path.c || []).join()) a._route = old._route;
+  if (old && old._route && old.path && a.path && old.path.f === a.path.f && old.path.r.join() === a.path.r.join() && (old.path.c || []).join() === (a.path.c || []).join() && (old.path.w || []).join() === (a.path.w || []).join() && old.path.s === a.path.s) a._route = old._route;
   const m = /^a(\d+)$/.exec(a.id);
   if (m) R.nid = Math.max(R.nid, +m[1]); // (the next army's number: host and guests agree)
   if (old) for (const k of ['_hx', '_hy', '_dir']) if (old[k] != null) a[k] = old[k];

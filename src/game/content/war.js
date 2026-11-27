@@ -91,6 +91,7 @@ export const WAR = {
   news: 60,              // news kept (the mural's lists)
   // ---------- the commanders (docs/ref/ARMY-AI-PLAN.md C.1) ----------
   cmd: {
+    on: true,            // the kill switch: false → today's behaviour (M4: the siege side chosen at the arrival — sd −1)
     // a live column a player attacks stops to fight (phase 'halt', v 0 — on the map too): when ≥ share of its living
     // soldiers have a player foe; it marches on after `quiet` s with no player hit, or after `max` s at most; then no new
     // halt for `cd` s (s of game time)

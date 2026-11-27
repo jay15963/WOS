@@ -444,7 +444,7 @@ export function killMob(game, m, killer) {
       if (r?.toast) die.toast = r.toast;
       if (r?.give) die.give = r.give; // (a fish caught by a shot goes straight to the shooter: livestock.js)
     }
-  }
+  } else if (m.npc && killer?.soldier) game.warfare?.onKilled?.(m, killer); // (a town's guard felled by a soldier: the siege's gl — game/warfare.js)
   m.respawnAt = game.worldTime + (m.elite ? 300 : 100) + Math.random() * 80;
   game.net.emit('mob.die', die);
   if (!m.noCorpse) corpseFromMob(game, m, rows); // I · corpses (replaces the kill loot drop)

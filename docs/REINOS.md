@@ -1731,8 +1731,9 @@ em `state 'siege'`):
    trás.
 6. **Tomada**: 2+ atacantes a até 7 tiles da praça e **nenhum guarda** a até 13 por 18 s → `game.realms.capture(sid, k)`
    (a 3a: o dono muda em tudo, a guarnição nova, as propriedades perdidas); os vencedores ficam 40 s **em roda pela
-   praça** (espalhados, virados para fora) e somem nas casas. **Recuo**: 62 % de baixas, moral < 22, 20 min de cerco ou
-   2 soldados → correm para longe do acampamento; acampamento e máquinas desmontados quando a força acaba.
+   praça** (espalhados, virados para fora) e somem nas casas. **Recuo**: o veredito do cerco a cada 10 s (as regras da 3a —
+   ver "O cerco coerente"), 20 min de cerco ou 2 soldados → correm para longe do acampamento; acampamento e máquinas
+   desmontados quando a força acaba.
 
 **A defesa** (o §11 estendido): soldados de um reino em guerra com o dono do lugar são inimigos da guarda (`npc.js
 hostile(e, S, game)`), o alarme toca quando o exército acampa (`game.warfare.threatOn(sid)` → `game.townDefense` com a
@@ -1965,6 +1966,58 @@ Pedido do dono: "as batalhas apenas juntam todos os soldados em um único ponto"
   batalha, o segundo socorro entra na batalha e não na guarnição · BF7 uma batalha que a 3a deixou no meio (gancho de teste
   `game.realms._noField`) sobre um bloco de muros: a 3b muda o campo e a 3a reescreve as duas linhas (`bf`). SM6 lê a
   linha do sitiante (fica no acampamento do chão).
+
+### O cerco coerente (plano dos exércitos, etapa M4 — `docs/ref/ARMY-AI-PLAN.md`)
+
+Um cerco é **um** cerco nas duas camadas: o mesmo lado da muralha, o mesmo acampamento, as mesmas regras de desistir.
+
+- **O lado** (`sd` na linha da 3a, −1 ou um índice de `SIDES` em `game/command.js`; save e digest): ao chegar, a 3a
+  (`chooseSide`) pesa os quatro lados retos pelas peças de cada um (normal a menos de 45°: os cantos contam para os dois) —
+  **3** por peça já derrubada (até 3), **1,5** × o estrago médio do trecho mais rachado (as 3 peças piores), **+1** com
+  portão (o caminho do aríete), **+0,5** o lado por onde a estrada chega, **−0,004** por tile de volta pela muralha (raio
+  + 14). O acampamento fica diante desse lado a raio + 14 do centro (o lado da estrada: onde a marcha parou). Sem muralha,
+  ou com `WAR.cmd.on = false`, nada muda (`sd` −1). Por números, os trabucos / catapultas só batem nas peças **desse
+  lado**, e o aríete nos portões dele — sem portão de pé ali, dá a volta até o portão mais perto (`facing`).
+- **No chão**: o plano da 3b dá **+4** ao lado que a 3a escolheu (quando ele tem pista) e **−0,15** por posto de arqueiro
+  que alcança onde a equipe de uma máquina fica na muralha; depois de planejar, a 3b manda o acampamento e o lado **uma
+  vez** (`report { camp, sd }`): a linha da 3a passa a ficar nesse acampamento. Voltando ao chão depois, o mesmo
+  acampamento (≤ 3 tiles). Um lado sem lugar para o acampamento ou a oficina não é tentado de novo (o próximo melhor).
+  Uma coluna que chega viva não começa no acampamento: anda **em volta da muralha** (pontos fixos no arco do raio do
+  acampamento, a cada 30° a partir de onde chegou), nunca atravessa o lugar.
+- **A volta para casa** de um cerco acampado longe da estrada (`sd`): o caminho começa **no acampamento** e dá a volta
+  pela muralha até onde a marcha parou na estrada (`path.w` / `path.s` da linha: um trecho próprio antes da estrada —
+  `goHome`), depois segue a estrada — nada pula no mapa. Desistindo no chão, o relógio do mapa espera os 45 s do recuo
+  no acampamento (`settle { rt }`), e o grupo continua vivo enquanto os soldados recuam.
+- **O veredito** (`siegeVerdict` em `game/command.js`, as regras de antes num só lugar): **desiste** com menos de 40 % do
+  que saiu, depois de 6 h mais fraco que 0,9 × a defesa atrás dos muros, ou com mais de 96 h; **assalta** com brecha /
+  portão caído / torres no muro e ≥ 1,3 × a defesa; senão **bombardeia**. A 3a usa a cada hora de cerco; a 3b a cada 10 s
+  com os números do chão (no lugar dos 62 % de baixas e da moral 22; ficam os 2 soldados e o tempo máximo). Desistiu no
+  chão: a 3a sabe **na hora** (a linha volta para casa, a notícia "lift") e os soldados fazem o recuo (o relógio espera).
+- **O mapa segue o chão**: a fase do cerco vivo vai à linha da 3a a cada relato (só para a frente: acampamento →
+  máquinas → bombardeio → assalto). Os **guardas** do lugar mortos pelos soldados do cerco (`gl`) saem da guarnição e
+  depois da vigia; o dono conta as perdas (o cansaço da guerra).
+- **Pronto para jogar**: enquanto o lugar não está todo feito aqui (`towns.ready`), o cerco espera sem contar tentativas;
+  90 s assim, ele volta aos números (`handBack 'ready'`), fica ao menos 60 s fora do alcance e só volta ao chão quando o
+  lugar está pronto — nunca recua por isso. Um plano que falha 120 vezes (`handBack 'plan'`) fica nos números até os
+  jogadores saírem de perto. Nada de vai-e-volta entre o chão e os números na frente dos jogadores.
+- **O assalto junto** (GO): vai quando há brecha do lado, ou quando **todo** aríete e torre de pé estão prontos e houve 30 s
+  de bombardeio (com brecha, na hora; `breachWait` força). Cada máquina empurrada mede sua velocidade (média móvel, 0,6
+  tile/s no começo) e espera enquanto chegaria 2 s antes da mais lenta (até 45 s): o aríete e as torres chegam juntos.
+- **A moral do cerco**: portão caído +15, rampa de torre +10, brecha nova do lado +10, máquina perdida −10 (vai sumindo
+  aos poucos); o general que cai já tira 30.
+- **Socorro**: os planos mandam socorro também a um cerco vivo (perto dos jogadores).
+- Testes **SC1–SC8**: SC1 três peças rachadas num lado que não é o da estrada — `sd` desse lado nos dois pares, as batidas
+  por números só nele, o plano do chão no mesmo lado, o acampamento mantido depois de sair e voltar · SC2 uma coluna viva
+  chega, dá a volta (ninguém a menos de 0,6 × raio do centro), sai e volta: o mesmo lado e acampamento · SC3 gancho
+  `game.towns._notReady`: sem recuo por 120 s, de volta aos números em ~90 s, pronto: planeja · SC4 a tabela de 12 casos do
+  veredito e um cerco vivo com n / n0 = 0,35 que desiste em 12 s · SC5 o assalto no chão é a fase da linha em 4 s · SC6 5
+  guardas mortos: −5 na defesa nos dois pares, +5 nas perdas do dono · SC7 aríete e torre: o assalto só com os dois prontos,
+  a primeira pancada e a rampa a ≤ 8 s · SC8 um cerco vivo recebe socorro dos planos (`H.planOnly`) · SC9 por números,
+  num lado sem portão, o aríete bate num portão · SC10 um cerco acampado do lado oposto à estrada desiste (por números e
+  vivo): o caminho de casa começa no acampamento, dá a volta e encontra a estrada; vivo, a linha fica no acampamento
+  durante o recuo e a coluna sai dali · SC11 plano que falha: fora do chão até os jogadores saírem. SC2 racha um lado
+  ≥ 60° da estrada e confere que a coluna nunca entra além de cos 15° do raio. SC3 confere que, sem o lugar pronto,
+  não volta ao chão. WR5 confere o acampamento a até 30 tiles do fim da estrada e a raio + 14 ± 2 do centro.
 
 ### Mira automática, golpes e paredes, caminhos (pedido do dono depois de jogar a escaramuça — vale para o jogo todo)
 

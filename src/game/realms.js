@@ -4,9 +4,10 @@
 // game.realms (every peer; the state is replicated, decided on the host — game/mut/realms.js):
 //   rel(a, b) → 'self'|'ally'|'neutral'|'war' · atWar(a, b) · relInfo(a, b) · owner(sid) · ownerAt(x, y) · alive(k)
 //   armies (Map id → army: the home army 'g<sid>' of every place and the field armies 'a<n>') · fieldArmies()
-//   capture(sid, k, { army, n }) (host) · report(id, { dn, dl, gd, halt, eng }) (host: 3b while an army is `live` — deltas)
-//   settle(id, { outcome: 'won' | 'lost' | 'taken' | 'lifted', x, y }) (host: 3b's fight near the players is over — the
-//   numbers resume at once: go home, hold the place taken, march on)
+//   capture(sid, k, { army, n }) (host) · report(id, { dn, dl, gd, halt, eng, gl, phase, camp, sd }) (host: 3b while an army
+//   is `live` — deltas; a siege's phase, the camp it raised and its side, the town's guards it felled)
+//   settle(id, { outcome: 'won' | 'lost' | 'taken' | 'lifted', x, y, rt }) (host: 3b's fight near the players is over — the
+//   numbers resume at once: go home, hold the place taken, march on; rt: s of retreat its soldiers still play where they are)
 //   besieged(sid) / siegeOf(sid) · holdRepair(sid) · placesOf(k) · capitalOf(k) · strength(k) · posOf(army) · etaOf(army)
 //   newsText(row) · reward(pid, k, d, why) (host: reputation for helping a kingdom — 3b) · marketNews(day, roll, ev) (host:
 //   eco.js) · siegeThreat(sid, prev) (host: people.js, the town defense faces the besiegers' camp) · dbg (tests)
@@ -39,6 +40,7 @@ import { DAY_LENGTH } from './calendar.js';
 import { Heap } from '../world/planet/noise.js';
 import { WAR as SW } from './content/soldiers.js';
 import { fieldAt as fieldNear, fieldScore, siegeField as siegeNear } from './fieldsite.js';
+import { SIDES, siegeVerdict, stormOk, sideScore } from './command.js';
 
 const DAYLEN = (game) => game.env?.dayLength || DAY_LENGTH;
 const HOURLEN = (game) => DAYLEN(game) / 24;
@@ -194,9 +196,10 @@ function geomOf(game, path) {
 }
 export function routeOf(game, a) {
   if (!a?.path) return null;
-  const key = a.path.f + ':' + a.path.r.join(',') + (a.path.c ? '|' + a.path.t + ':' + a.path.c.join(',') : '');
+  const lw = Array.isArray(a.path.w) && a.path.w.length >= 2;
+  const key = a.path.f + ':' + a.path.r.join(',') + (a.path.c ? '|' + a.path.t + ':' + a.path.c.join(',') : '') + (lw ? '|w' + a.path.s + ':' + a.path.w.join(',') : '');
   if (a._route?.key === key) return a._route;
-  const g = geomOf(game, a.path);
+  const g = lw ? leadIn(game, geomOf(game, a.path), a.path) : geomOf(game, a.path); // (a way of its own first: from a siege's camp round the walls)
   g.key = key;
   a._route = g;
   return g;
@@ -403,16 +406,54 @@ function depart(game, a, t) {
   emitArmy(game, b, { news: a.mission === 'relief' ? ['relief', a.k, siegeIndex(game).get(T)?.k ?? -1, T, a.n] : ['march', a.k, own, T, a.n] });
 }
 // an army turns back home along the road it came by (from where it stands now)
-function goHome(game, a, t, extra = {}) {
+// o.wait: s its clock stands where it starts first (a siege lifted on the ground: its soldiers play the retreat at the camp)
+function goHome(game, a, t, extra = {}, o = {}) {
   const g = routeOf(game, a);
   if (!g || !a.path) { mergeHome(game, a, extra); return; }
-  const d = a.state === 'march' || a.state === 'retreat' ? Math.min(distAt(a, t), g.len) : project(game, g, a.x, a.y);
+  // (a siege camped on a side of the walls away from its road — sd: it goes back to where it stopped on the road, d0)
+  const side = a.state !== 'march' && a.state !== 'retreat' && a.sd >= 0 && a.d0 > 0 && a.target >= 0;
+  const d = a.state === 'march' || a.state === 'retreat' ? Math.min(distAt(a, t), g.len) : side ? Math.min(a.d0, g.len) : project(game, g, a.x, a.y);
   const rr = [];
   for (let i = a.path.r.length - 2; i >= 0; i -= 2) rr.push(a.path.r[i], a.path.r[i + 1] ? 0 : 1);
   const back = a.path.c ? { f: a.path.t, r: [], t: a.path.f, c: a.path.c.slice().reverse() } : { f: g.end, r: rr }; // (the way it came, backwards)
-  const b = copy(a);
-  Object.assign(b, { state: 'retreat', mission: 'return', target: -1, path: back, t0: Math.round(t * 100) / 100, d0: Math.round((g.len - d) * 100) / 100, v: WAR.march, foe: '', phase: '', since: Math.round(t * 100) / 100 }); // (live as it was: liveCheck decides — a live army turns home with its soldiers)
+  let d0 = Math.round((g.len - d) * 100) / 100;
+  // (its camp away from that stop: the way home starts at the camp, round the walls to the road — never a jump on the map)
+  const lead = side ? leadWay(game, a, g, d) : null;
+  if (lead) { back.w = lead; back.s = d0; d0 = 0; }
+  const b = copy(a), T0 = Math.round((t + Math.max(0, Math.min(60, +o.wait || 0))) * 100) / 100;
+  Object.assign(b, { state: 'retreat', mission: 'return', target: -1, path: back, t0: T0, d0, v: WAR.march, foe: '', phase: '', since: Math.round(t * 100) / 100, sd: -1 }); // (live as it was: liveCheck decides — a live army turns home with its soldiers)
   emitArmy(game, b, extra);
+}
+// the way from a siege's camp (a.x, a.y) back to where its road stopped (distance d along route g): on the arc round the
+// walls at the camp's distance from the place's middle (the side of the walls it came round), in steps of ≤ 20° — the
+// points [x, y, …] up to that stop (null: the camp is at the stop already)
+function leadWay(game, a, g, d) {
+  const s = realmOf(game).settlements[a.target], w = game.world;
+  if (!s) return null;
+  const p = along(game, g, d), jx = s.x + w.dx(p[0], s.x), jy = p[1], cx = s.x + w.dx(a.x, s.x), cy = a.y;
+  if (Math.hypot(jx - cx, jy - cy) < 3) return null;
+  const R = Math.max(Math.hypot(cx - s.x, cy - s.y), Math.hypot(jx - s.x, jy - s.y)), a0 = Math.atan2(cy - s.y, cx - s.x);
+  let da = Math.atan2(jy - s.y, jx - s.x) - a0;
+  da = Math.atan2(Math.sin(da), Math.cos(da));
+  const k = Math.ceil(Math.abs(da) / (Math.PI / 9)), out = [Math.round(cx * 100) / 100, Math.round(cy * 100) / 100];
+  for (let i = 1; i < k; i++) { const q = a0 + (da * i) / k; out.push(Math.round((s.x + Math.cos(q) * R) * 100) / 100, Math.round((s.y + Math.sin(q) * R) * 100) / 100); }
+  return out;
+}
+// a route led in by a way of its own (path.w: points [x, y, …]; path.s: where on the route they join it): those points, then
+// the route from s on
+function leadIn(game, g, path) {
+  const W = game.world.W || 16384, P = g.pts, cum = g.cum, s = clamp(+path.s || 0, 0, g.len), m = cum.length;
+  let k = 0;
+  while (k + 2 < m && cum[k + 1] <= s) k++;
+  const seg = cum[k + 1] - cum[k] || 1, u = clamp((s - cum[k]) / seg, 0, 1);
+  const jx = P[k * 2] + ((P[k * 2 + 2] ?? P[k * 2]) - P[k * 2]) * u, jy = P[k * 2 + 1] + ((P[k * 2 + 3] ?? P[k * 2 + 1]) - P[k * 2 + 1]) * u;
+  const pts = [];
+  for (let i = 0; i + 1 < path.w.length; i += 2) { const x = path.w[i]; pts.push(x + Math.round((jx - x) / W) * W, path.w[i + 1]); }
+  pts.push(jx, jy);
+  for (let j = k + 1; j < m; j++) if (cum[j] > s) pts.push(P[j * 2], P[j * 2 + 1]);
+  const n = pts.length / 2, c2 = new Float64Array(n);
+  for (let j = 1; j < n; j++) c2[j] = c2[j - 1] + Math.hypot(pts[j * 2] - pts[j * 2 - 2], pts[j * 2 + 1] - pts[j * 2 - 1]);
+  return { ...g, pts, cum: c2, len: c2[n - 1] || 0 };
 }
 // an army back home: its soldiers join the home army (a lost home: the kingdom's nearest place)
 function mergeHome(game, a, extra = {}) {
@@ -492,8 +533,11 @@ function arrive(game, a, t) {
     return;
   }
   if (S) { if (!retarget(game, a, t)) goHome(game, a, t); return; } // (another kingdom besieges it: not ours to join — on to the next)
+  // the side of the walls it besieges (chooseSide: the breach already made, the broken gate, a gate for the ram, near the
+  // road's end) — its camp there; the side the road comes in on: where it stopped
+  const cs = chooseSide(game, T, here), at = cs ? cs.at : here;
   const b = copy(a);
-  Object.assign(b, { state: 'siege', phase: 'camp', hrs: 0, dw: 0, dn: defenseOf(game, T).n, x: Math.round(here[0] * 100) / 100, y: Math.round(here[1] * 100) / 100, since: Math.round(t * 100) / 100, v: 0, d0: Math.round(stopAt(game, a, g) * 100) / 100, t0: Math.round(t * 100) / 100, bp: 0 });
+  Object.assign(b, { state: 'siege', phase: 'camp', hrs: 0, dw: 0, dn: defenseOf(game, T).n, x: Math.round(at[0] * 100) / 100, y: Math.round(at[1] * 100) / 100, since: Math.round(t * 100) / 100, v: 0, d0: Math.round(stopAt(game, a, g) * 100) / 100, t0: Math.round(t * 100) / 100, bp: 0, sd: cs ? cs.sd : -1 });
   emitArmy(game, b, { news: ['siege', a.k, own, T, b.n], scar: T, wt: Math.round(t) });
 }
 
@@ -517,7 +561,7 @@ function retarget(game, a, t) {
     const path = pathTo(game, dijkstra(realm, [T2], WAR.maxRoute * 1.5, pass), from, T2);
     if (!path) continue;
     const b = copy(a), T0 = Math.round(t * 100) / 100;
-    Object.assign(b, { state: 'march', phase: '', mission: 'attack', target: T2, path, t0: T0, d0: 0, v: WAR.march, since: T0 });
+    Object.assign(b, { state: 'march', phase: '', mission: 'attack', target: T2, path, t0: T0, d0: 0, v: WAR.march, since: T0, sd: -1 });
     emitArmy(game, b, { news: ['march', a.k, ownerOf(game, T2), T2, a.n] });
     return true;
   }
@@ -661,20 +705,54 @@ function perimeter(game, sid) {
   return P;
 }
 const pieceState = (game, sid, k) => game.towns?.state?.get(`t${sid}.${k}`) || null;
-// the wall pieces facing the camp, nearest first (not gone)
+// the wall pieces facing the camp, nearest first (not gone) — a siege on a side of the walls (sd): the pieces of that side
+// (their normal within 45° of it: the cut corners count for both sides); its gates first — a side with no gate standing:
+// the ram goes round to the nearest gate
 function facing(game, sid, a, gate = false) {
   const P = perimeter(game, sid);
   if (!P) return [];
-  const w = game.world, fx = w.dx(a.x, P.cx), fy = a.y - P.cy, fl = Math.hypot(fx, fy) || 1;
-  const out = [];
+  const w = game.world, fx = w.dx(a.x, P.cx), fy = a.y - P.cy, fl = Math.hypot(fx, fy) || 1, n = a.sd >= 0 ? SIDES[a.sd] : null;
+  const out = [], other = [];
   for (const q of P.pieces.values()) {
     if (!!q.gate !== gate) continue;
     if (pieceState(game, sid, q.k)?.gone) continue;
-    if (!gate && (q.fx * fx + q.fy * fy) / fl < 0.35) continue; // (the walls facing the camp; the ram goes round to the nearest gate)
-    out.push([Math.hypot(w.dx(q.cx, a.x), q.cy - a.y), q]);
+    const e = [Math.hypot(w.dx(q.cx, a.x), q.cy - a.y), q];
+    if (n) { if (q.fx * n[0] + q.fy * n[1] <= 0.7) { if (gate) other.push(e); continue; } }
+    else if (!gate && (q.fx * fx + q.fy * fy) / fl < 0.35) continue; // (the walls facing the camp; the ram goes round to the nearest gate)
+    out.push(e);
   }
-  out.sort((p, q) => p[0] - q[0] || p[1].k - q[1].k);
-  return out.map((e) => e[1]);
+  const L = out.length ? out : other;
+  L.sort((p, q) => p[0] - q[0] || p[1].k - q[1].k);
+  return L.map((e) => e[1]);
+}
+// the side of the walls of place T an army arriving at `here` (its road's stop) besieges (docs/ref/ARMY-AI-PLAN.md C.12):
+// each of the four axis sides scored by its pieces (normal within 45°) — destroyed ones (a breach already made), the
+// stretch most cracked, a gate (the ram's way in), the way round the walls from the road's end at radius r + 14, the side
+// the road comes in on (game/command.js sideScore). Its camp: before that side, r + stopOut from the centre — or, the side
+// the road comes in on, where it stopped. Null: no walls (or the commanders off — WAR.cmd.on): where it stopped, sd −1
+function chooseSide(game, T, here) {
+  if (WAR.cmd.on === false) return null;
+  const P = perimeter(game, T), s = realmOf(game).settlements[T];
+  if (!P || !P.walled || !s) return null;
+  const w = game.world, ux = w.dx(here[0], s.x), uy = here[1] - s.y, a0 = Math.atan2(uy, ux), R0 = s.r + WAR.stopOut;
+  let arr = 0;
+  for (let i = 1; i < 4; i++) if (SIDES[i][0] * ux + SIDES[i][1] * uy > SIDES[arr][0] * ux + SIDES[arr][1] * uy) arr = i;
+  let best = -1, bs = -Infinity;
+  for (let i = 0; i < 4; i++) {
+    const [nx, ny] = SIDES[i], on = [...P.pieces.values()].filter((q) => q.fx * nx + q.fy * ny > 0.7);
+    if (!on.length) continue;
+    let gone = 0, gate = 0;
+    const dm = [];
+    for (const q of on) { const st = pieceState(game, T, q.k); if (q.gate) gate = 1; if (st?.gone) gone++; else dm.push((st?.dmg || 0) / 100); }
+    dm.sort((p, q) => q - p);
+    let da = Math.atan2(ny, nx) - a0;
+    da = Math.abs(Math.atan2(Math.sin(da), Math.cos(da)));
+    const sc = sideScore({ gone, dmg: (dm[0] || 0) / 3 + (dm[1] || 0) / 3 + (dm[2] || 0) / 3, gate, detour: da * R0, arrival: i === arr });
+    if (sc > bs + 1e-9) { bs = sc; best = i; }
+  }
+  if (best < 0) return null;
+  const wp = (x) => (w.wrapPos ? w.wrapPos(x) : x);
+  return { sd: best, at: best === arr ? [here[0], here[1]] : [wp(s.x + SIDES[best][0] * R0), s.y + SIDES[best][1] * R0], score: bs };
 }
 function breached(game, sid) {
   const P = perimeter(game, sid);
@@ -730,9 +808,10 @@ function siegeHour(game, a, t, roll) {
   const W = S.wallK[wk] * (br.open ? S.breachK : br.gate ? S.gateK : towers ? S.towerK : 1);
   const watch = Math.max(0, watchOf(s) - b.dw), D = gn + watch, lv = g?.lv || 1;
   const dPow = powerOf(D, lv) * W, aPow = powerOf(b.n, b.lv);
-  const canStorm = b.phase !== 'camp' && (wk === 'none' || br.open || br.gate || towers);
+  // (the verdict — game/command.js, the same rules 3b plays by: the assault before the hour's fighting, the lift after it)
+  const sv = { aPow, dPow: powerOf(D, lv), W, open: wk === 'none' || br.open, gate: br.gate, towers, hrs: b.hrs, share: b.n / Math.max(1, b.n0) };
   let la, ld;
-  if (canStorm && aPow >= S.assault.need * dPow) { la = Math.round(dPow * S.assault.att * (0.8 + 0.4 * roll())); ld = Math.round(aPow * S.assault.def * (0.8 + 0.4 * roll())); b.phase = 'assault'; }
+  if (b.phase !== 'camp' && stormOk(sv)) { la = Math.round(dPow * S.assault.att * (0.8 + 0.4 * roll())); ld = Math.round(aPow * S.assault.def * (0.8 + 0.4 * roll())); b.phase = 'assault'; }
   else { la = b.phase === 'camp' ? 0 : Math.round(powerOf(D, lv) * S.shoot * S.wallK[wk] * (0.8 + 0.4 * roll())); ld = b.phase === 'camp' ? 0 : Math.round(aPow * S.bomb * (0.8 + 0.4 * roll())); if (b.phase === 'assault') b.phase = 'bombard'; }
   if (b.hrs > S.starveAfter) ld += Math.ceil(D * S.starve);
   la = Math.min(b.n, la); ld = Math.min(D, ld);
@@ -741,8 +820,7 @@ function siegeHour(game, a, t, roll) {
   const Dleft = gn + Math.max(0, watchOf(s) - b.dw);
   if (hit.length || gone.length) game.net.emit('realm.wall', { sid: T, hit, gone, x: Math.round(b.x * 10) / 10, y: Math.round(b.y * 10) / 10 });
   if (Dleft <= 0 && b.n > 0) { emitArmy(game, b, { gar: [[T, 0]] }); hostCapture(game, T, b.k, game.realms.armies.get(b.id), t); return; }
-  const giveUp = b.n < S.giveUp.share * b.n0 || (b.hrs > 6 && powerOf(b.n, b.lv) < S.giveUp.ratio * powerOf(Dleft, lv) * W) || b.hrs > S.giveUp.hours;
-  if (giveUp) { liftSiege(game, b, t, { gar: [[T, gn]] }); return; }
+  if (siegeVerdict({ ...sv, aPow: powerOf(b.n, b.lv), dPow: powerOf(Dleft, lv), share: b.n / Math.max(1, b.n0) }) === 'lift') { liftSiege(game, b, t, { gar: [[T, gn]] }); return; }
   emitArmy(game, b, { gar: [[T, gn]] });
 }
 
@@ -800,6 +878,21 @@ function hostReport(game, id, r) {
   if (r.gd && !b.gd) { b.gd = 1; ch = true; }
   if (r.halt === 1) ch = haltOn(game, b, t) || ch;
   else if (r.halt === 0) ch = haltOff(game, b, t) || ch;
+  // (a siege on the ground: its phase follows on the map — PHASE3A: its endings, a retreat, the victors in the plaza, are
+  //  settled, never a phase; its camp and side once 3b planned them — the row stands at the camp it raised; the town's
+  //  guards its soldiers felled, gl: the garrison first, then the watch — the owner's losses)
+  let gar;
+  if (b.state === 'siege' && r.kind === 'siege') {
+    const ph = PHASE3A[r.phase], rk = PH_RANK[b.phase] ?? -1;
+    if (ph && ph !== b.phase && (PH_RANK[ph] > rk || (ph === 'bombard' && b.phase === 'assault'))) { b.phase = ph; ch = true; } // (forward only: a siege taken up on the ground past its camp raises it again at once)
+    if (Array.isArray(r.camp) && r.camp.length === 2 && r.camp.every(Number.isFinite)) {
+      const w = game.world, x = Math.round((w.wrapPos ? w.wrapPos(r.camp[0]) : r.camp[0]) * 100) / 100, y = Math.round(r.camp[1] * 100) / 100;
+      if (x !== b.x || y !== b.y) { b.x = x; b.y = y; ch = true; }
+    }
+    if (Number.isInteger(r.sd) && r.sd >= 0 && r.sd <= 3 && r.sd !== b.sd) { b.sd = r.sd; ch = true; }
+  }
+  const gl = Number.isFinite(r.gl) ? Math.max(0, Math.round(r.gl)) : 0;
+  if (gl && b.target >= 0 && (b.state === 'siege' || (b.state === 'battle' && (b.phase || '').startsWith('siege/')))) { gar = guardsLost(game, b, gl); ch = true; }
   // (bf: 3b found the battle's ground too closed and picked open ground near it — once: the rows rewritten, this army
   //  gap / 2 behind the centre, its foe gap / 2 ahead; a battle about a siege: the besiegers stand at their camp — only
   //  the other side's row moves, 3b turned the field about the camp)
@@ -815,9 +908,21 @@ function hostReport(game, id, r) {
       ch = true;
     }
   }
-  if (ch) emitArmy(game, b);
+  if (ch) emitArmy(game, b, gar ? { gar } : {});
   if (fo) emitArmy(game, fo);
   return true;
+}
+// 3b's siege map: its phase → 3a's (warfare.js PHASE3A — the same)
+const PHASE3A = { march: 'camp', camp: 'camp', build: 'build', bombard: 'bombard', assault: 'assault' };
+const PH_RANK = { camp: 0, build: 1, bombard: 2, assault: 3 };
+// the guards of the besieged place b's soldiers felled on the ground (gl): off its garrison first, then off its watch (dw);
+// the owner counts them lost (the war's weariness) → the new garrison row (op gar)
+function guardsLost(game, b, gl) {
+  const T = b.target, g = homeOf(game, T), s = realmOf(game).settlements[T], own = ownerOf(game, T);
+  const fromG = Math.min(g?.n || 0, gl);
+  b.dw = Math.min(watchOf(s), (b.dw | 0) + gl - fromG);
+  lost(game, own, gl);
+  return g ? [[T, g.n - fromG]] : undefined;
 }
 // a live column stops to fight a player (3b's halt: 1): v 0 where its clock has it now (phase 'halt' — the only reason a
 // march stands still on the map besides a commander's order) · and marches on from there (halt: 0), the clock again
@@ -836,9 +941,9 @@ function haltOff(game, b, t) {
 }
 // a siege given up (by numbers: siegeHour; on the ground: 3b's retreat → settle): home with what is left, the news, the walls
 // stay broken a while
-function liftSiege(game, a, t, extra = {}) {
+function liftSiege(game, a, t, extra = {}, o = {}) {
   const T = a.target;
-  goHome(game, a, t, { news: T >= 0 ? ['lift', a.k, ownerOf(game, T), T, 0] : undefined, scar: T >= 0 ? T : undefined, wt: Math.round(t), ...extra });
+  goHome(game, a, t, { news: T >= 0 ? ['lift', a.k, ownerOf(game, T), T, 0] : undefined, scar: T >= 0 ? T : undefined, wt: Math.round(t), ...extra }, o);
 }
 
 // 3b → 3a: a fight played near the players is over (game/warfare.js finishForce) — its verdict is final and goes through
@@ -861,7 +966,7 @@ function hostSettle(game, id, r = {}) {
   }
   if (a.state === 'siege') { // (given up: home with what is left)
     if (b.n < WAR.battle.wipe) game.net.emit('realm.army', { del: id, news: T >= 0 ? ['lift', a.k, ownerOf(game, T), T, 0] : undefined, scar: T >= 0 ? T : undefined, wt });
-    else liftSiege(game, b, t);
+    else liftSiege(game, b, t, {}, { wait: Number.isFinite(r.rt) ? r.rt : 0 }); // (rt: the retreat its soldiers still play at the camp — the map's clock waits for it)
     return true;
   }
   if (a.state === 'battle') {
@@ -918,6 +1023,7 @@ function liveGroups(game, t) {
   return out;
 }
 const PENDING_MAX = 5; // s: a battle side waiting longer than this for its other side goes back to the numbers with its group
+const HB_OUT = 60; // s: a siege handed back because 3b could not play it (its place not made here, its plan failing) stays in the numbers at least this long
 // an army handed back to the numbers (nobody near): what 3b played is kept — the losses (deltas), the engines, the siege's
 // progress, its general fallen; a fight 3b was ending is settled first (warfare.js dematerialize: a verdict is final); the
 // march's clock never stopped (its place is the clock's — a halt ends: it marches on)
@@ -929,6 +1035,7 @@ function handBack(game, a, t) {
   if (!cur) { R.H.held.delete(a.id); return; }
   const b = copy(cur);
   b.live = 0;
+  let gar;
   if (r) {
     const dn = Number.isFinite(r.dn) ? Math.max(0, Math.round(r.dn)) : 0;
     if (dn) { b.n = Math.max(0, b.n - dn); lost(game, b.k, dn); }
@@ -937,6 +1044,8 @@ function handBack(game, a, t) {
     if (r.gd) b.gd = 1;
     const eng = engRow(r.eng);
     if (eng) b.eng = eng;
+    const gl = Number.isFinite(r.gl) ? Math.max(0, Math.round(r.gl)) : 0;
+    if (gl && b.target >= 0 && (b.state === 'siege' || (b.state === 'battle' && (b.phase || '').startsWith('siege/')))) gar = guardsLost(game, b, gl);
     if (b.state === 'siege' && r.siege && typeof r.siege === 'object') {
       for (const k of ['hrs', 'dw', 'bp']) if (Number.isFinite(r.siege[k])) b[k] = r.siege[k];
       if (r.siege.phase) b.phase = String(r.siege.phase).slice(0, 10);
@@ -945,7 +1054,7 @@ function handBack(game, a, t) {
   if (R.H.held.has(a.id)) { b.n = Math.max(0, b.n - R.H.held.get(a.id)); R.H.held.delete(a.id); } // (a place taken here: its garrison stays there)
   haltOff(game, b, t);
   runClock(b, t);
-  if (b.n <= 0) { R.H.acc.delete(a.id); game.net.emit('realm.army', { del: a.id }); } else emitArmy(game, b);
+  if (b.n <= 0) { R.H.acc.delete(a.id); game.net.emit('realm.army', { del: a.id, gar }); } else emitArmy(game, b, gar ? { gar } : {});
 }
 function liveCheck(game, t) {
   const WF = game.warfare;
@@ -968,13 +1077,34 @@ function liveCheck(game, t) {
   // (a battle side still waiting for its other side: only for a moment — else its group goes back to the numbers)
   const stale = new Set();
   for (const F of WF.forces.values()) if (F.kind === 'pending' && t - (F.t0 ?? t) > PENDING_MAX) stale.add(F.id);
+  // (a siege 3b cannot play goes back to the numbers — siegeAI.js handBack — and its group counts as out of range: its place
+  //  not made here for 90 s ('ready'): HB_OUT s, then in again only once the place is ready here · its plan failing
+  //  ('plan'): until the players leave · at least HB_OUT s either way — never a live / numbers cycle in front of them)
+  const hb = H.hb || (H.hb = new Map());
+  // (a cooldown is for that siege only: its army fighting a battle, gone home, at another place — forgotten)
+  for (const [id, e] of [...hb]) { const a = R.armies.get(id); if (!a || a.state !== e.st || a.target !== e.tg) hb.delete(id); }
   for (const G of liveGroups(game, t)) {
     let d = Infinity;
     for (const p of P) for (let i = 0; i < G.pts.length; i += 2) d = Math.min(d, Math.hypot(w.dx(p.x, G.pts[i]), p.y - G.pts[i + 1]));
     const A = G.ids.map((id) => R.armies.get(id)), all = A.every((a) => a.live), any = A.some((a) => a.live);
-    if (any && (d > WAR.liveOut || G.ids.some((id) => stale.has(id)))) { for (const id of G.ids) { const a = R.armies.get(id); if (a) handBack(game, a, t); } continue; }
-    if (!all && (d < WAR.live || (any && d <= WAR.liveOut))) {
+    const ask = G.ids.map((id) => WF.forces.get(id)?.handBack).find(Boolean);
+    if (!any) for (const id of G.ids) {
+      const e = hb.get(id), a = R.armies.get(id);
+      if (e && t >= e.u && (d > WAR.liveOut || (e.why === 'ready' && a?.target >= 0 && game.towns?.ready?.(a.target)))) hb.delete(id);
+    }
+    // (a cooling member keeps its group out only while none of it is live: one live member pulls the rest in — liveness is
+    //  the group's, never one side on the ground and the other in the numbers)
+    const cool = !any && G.ids.some((id) => hb.has(id));
+    if (any && (d > WAR.liveOut || ask || G.ids.some((id) => stale.has(id)))) {
+      const why = d > WAR.liveOut ? 'far' : ask ? 'ask:' + ask : 'stale';
+      (H.hbLog || (H.hbLog = [])).push([+t.toFixed(1), G.ids.join('+'), why, Math.round(d)]); if (H.hbLog.length > 40) H.hbLog.shift();
+      if (ask) for (const id of G.ids) { const a = R.armies.get(id); if (a) hb.set(id, { u: t + HB_OUT, why: ask === 'ready' ? 'ready' : 'plan', st: a.state, tg: a.target }); }
+      for (const id of G.ids) { const a = R.armies.get(id); if (a) handBack(game, a, t); }
+      continue;
+    }
+    if (!all && !cool && (d < WAR.live || (any && d <= WAR.liveOut))) {
       // in: every member live in one pass (a member already live pulls the rest in), then 3b plays each in its shape
+      for (const id of G.ids) hb.delete(id);
       for (const a of A) if (!a.live) { const b = copy(a); b.live = 1; runClock(b, t); emitArmy(game, b); }
       for (const id of G.ids) { try { WF.sync?.(R.armies.get(id)); } catch (e) { console.error(e); } }
       continue;
@@ -998,12 +1128,13 @@ function plan(game, t) {
     const [x, y] = key.split('.').map(Number);
     for (const [s, e] of [[x, y], [y, x]]) {
       if (fallen(game, s) || fallen(game, e)) continue;
+      if (H.planOnly != null && s !== H.planOnly) continue; // (tests: the plans of one kingdom only)
       const at = H.planAt.get(s + '>' + e) || 0;
       if (t < at) continue;
       H.planAt.set(s + '>' + e, t + WAR.planEvery * hr * (0.8 + 0.4 * h01(s, e, Math.floor(t))));
-      // relief: a place of ours besieged by them
+      // relief: a place of ours besieged by them (live too: a siege played near the players is relieved like any other)
       for (const A of siegeIndex(game).values()) {
-        if (A.k !== e || ownerOf(game, A.target) !== s || A.live) continue;
+        if (A.k !== e || ownerOf(game, A.target) !== s) continue;
         if ([...R.armies.values()].some((q) => q.k === s && q.mission === 'relief' && q.target === A.target)) continue;
         sendForce(game, s, A.target, powerOf(A.n, A.lv) * WAR.reliefK, 'relief', ['relief', s, e, A.target, 0], t);
       }
@@ -1362,5 +1493,6 @@ function makeDebug(game) {
     freeze: (on = true) => { game.realms.H.frozen = on; }, // (tests: nothing moves — a synthetic setup)
     grace: (k) => inGrace(game, k),
     pos: (id) => { const a = R().armies.get(id); return a ? placeArmy(game, a, game.worldTime) && [a.x, a.y] : null; },
+    side: (T, x, y) => chooseSide(game, T, [x, y]), // (the side of T's walls an army arriving at (x, y) would besiege: { sd, at, score } | null)
   };
 }

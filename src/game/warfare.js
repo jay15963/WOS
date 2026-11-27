@@ -242,6 +242,7 @@ function report(game, F, phase = F.phase) {
   if (F.kind === 'battle') r.state = 'battle'; // (3a resolves the battle itself once it takes the armies back)
   if (F.genDead && !F.gdRep) { F.gdRep = true; r.gd = 1; }
   if (F.haltRep != null) { r.halt = F.haltRep; F.haltRep = null; }
+  if ((F.gl | 0) > (F.glRep | 0)) { r.gl = F.gl - (F.glRep | 0); F.glRep = F.gl; } // (the town's guards its soldiers felled since the last report)
   const W = game.warfare;
   (W.reports || (W.reports = new Map())).set(F.id, r); // (tests / debug: the last report of each force, and a short log)
   const RL = W.reportLog || (W.reportLog = []);
@@ -352,7 +353,8 @@ function pairBattle(game, FA, FB) {
 const specOf = (army) => ({ id: army.id, k: army.k, n: army.n, lv: army.lv, at: [army.x, army.y], sid: army.target >= 0 ? army.target : null, eng: engObj(army.eng), army });
 // a siege 3a hands over: its engines by numbers (the trebuchets it has are the ones it wants; a ram and two towers as always),
 // its phase and hours (what it built stands at once)
-const siegeSpec = (army) => { const eng = engObj(army.eng); return { ...specOf(army), eng: { treb: Math.max(1, eng.treb), ram: 1, tower: 2 }, have: eng, ph: army.phase || 'camp', hrs: army.hrs || 0 }; };
+// (sd: the side of the walls 3a chose — realms.js chooseSide; the plan takes it when it has a lane there)
+const siegeSpec = (army) => { const eng = engObj(army.eng); return { ...specOf(army), eng: { treb: Math.max(1, eng.treb), ram: 1, tower: 2 }, have: eng, ph: army.phase || 'camp', hrs: army.hrs || 0, sd: army.sd ?? -1 }; };
 // a fight whose end 3b is playing out (the victors in the plaza, a retreat, a rout, the winners standing down): never cut
 // short — 3b settles it (the same rule as game/realms.js finishing)
 const finishing = (F) => !F.done && !F.leaving && ((F.kind === 'siege' && (F.phase === 'held' || F.phase === 'retreat')) || (F.kind === 'battle' && (F.phase === 'rout' || F.phase === 'won')));
@@ -431,6 +433,7 @@ export function dematerialize(game, id) {
   const dn = Math.max(0, (F.dead | 0) - (F.repDead | 0)), dl = F.dl?.length ? F.dl.splice(0) : [];
   F.repDead = F.dead;
   const out = { n: F.n, dn, dl, gd: F.genDead ? 1 : 0, eng: F.kind === 'siege' ? siegeReport(game, F) : engObj(F.eng), lost: F.dead, killed: F.killed, state: F.army ? game.realms?.armies?.get(F.id)?.state || F.army.state : F.kind, x: Math.round(F.x), y: Math.round(F.y) };
+  if ((F.gl | 0) > (F.glRep | 0)) { out.gl = F.gl - (F.glRep | 0); F.glRep = F.gl; }
   if (F.kind === 'siege') out.siege = { ...siegeStatus(game, F), phase: PHASE3A[F.phase] || 'bombard', hrs: (F.sg?.hrs0 || 0) + Math.floor(F.T / Math.max(1, (game.env?.dayLength || 780) / 24)), live: F.phase };
   endForce(game, F, true);
   return out;
@@ -446,7 +449,7 @@ export function finishForce(game, F, outcome = null) {
   if (F.kind === 'siege') siegeEnd(game, F);
   report(game, F);
   F.done = true;
-  try { game.realms?.settle?.(F.id, { outcome: out, x: Math.round(F.x), y: Math.round(F.y) }); } catch (e) { console.error(e); }
+  if (!F.settled) { F.settled = true; try { game.realms?.settle?.(F.id, { outcome: out, x: Math.round(F.x), y: Math.round(F.y) }); } catch (e) { console.error(e); } } // (a siege lifted on the ground was settled at its verdict: siegeAI.js)
   if (W.forces.get(F.id) !== F) return;
   const a = game.realms?.armies?.get(F.id);
   if (a && a.state !== 'home' && a.live) sync(game, a); else leave(game, F);
@@ -507,7 +510,7 @@ function morph(game, F, kind, a) {
   const about = (a?.phase || '').startsWith('siege/');
   if (F.sg && kind === 'battle' && F.kind === 'siege' && about) siegeSuspend(game, F);
   else if (F.sg && !(kind === 'siege' && F.sg.suspended && F.sg.sid === a.target) && !(kind === 'battle' && F.sg.suspended && about)) { siegeEnd(game, F); F.sg = null; }
-  Object.assign(F, { ff: null, slotOf: null, rear: null, bt: null, deploy: null, ready: false, foe: null, path: [], kind, done: false, leaving: false, phase: kind === 'battle' ? 'deploy' : 'march', t: 0, T: 0, repT: 0, spawnWait: null, spawnBurst: null, fieldOk: false, foeGenT: -1e9 });
+  Object.assign(F, { ff: null, slotOf: null, rear: null, bt: null, deploy: null, ready: false, foe: null, path: [], kind, done: false, leaving: false, phase: kind === 'battle' ? 'deploy' : 'march', t: 0, T: 0, repT: 0, spawnWait: null, spawnBurst: null, fieldOk: false, foeGenT: -1e9, evMor: 0, handBack: 0, settled: false });
   Object.assign(F, { n0: Math.max(1, F.n), dead: 0, repDead: 0, rallyB: 0, rallyT: 0, sid: a.target >= 0 ? a.target : null, army: a, eng: engObj(a.eng), lv: Math.max(1, a.lv | 0 || F.lv) });
   for (const m of [...F.live.values()]) {
     if (m.dead) continue;
@@ -517,7 +520,7 @@ function morph(game, F, kind, a) {
   const low = game.quality === 'low' ? WAR.cap.low : 1, cap = Math.max(4, Math.floor((kind === 'siege' ? WAR.cap.siege : WAR.cap.side) * low));
   const over = [...F.live.values()].filter((m) => !m.dead && m.soldier.role !== 'general').sort((p, q) => q.soldier.i - p.soldier.i);
   for (let c = aliveIn(F); c > cap && over.length; c--) retire(game, F, over.shift());
-  if (kind === 'siege') { if (F.sg?.suspended) siegeResume(game, F); else siegeSetup(game, F, siegeSpec(a)); }
+  if (kind === 'siege') { if (F.sg?.suspended) siegeResume(game, F); else siegeSetup(game, F, { ...siegeSpec(a), from: [F.anchor.x, F.anchor.y] }); } // (a column that arrived: from where it stands, round the walls to its camp)
   else if (kind === 'march') { F.path = a.state === 'march' || a.state === 'retreat' ? routeAhead(game, a, F) : []; F.routeKey = game.realms?.routeOf?.(a)?.key; }
   publish(game, F, true);
 }
@@ -686,6 +689,12 @@ function onHurt(game, m, src) {
   if (isPlayer(game, src)) { repHit(game, m, src, false); const F = game.warfare.forceOfEnt(m); if (F) F.hitT = game.worldTime; } // (hitT: a column's halt waits for the players' blows to stop)
 }
 function onKilled(game, m, killer) {
+  // a guard of a besieged place felled by a soldier of its siege (combat.js killMob): 3a counts it off the defence (gl)
+  if (m?.npc) {
+    const K = killer?.soldier ? game.warfare.forceOfEnt(killer) : null;
+    if (K && K.kind === 'siege' && m.npc.guard && K.sid === m.npc.sid) K.gl = (K.gl | 0) + 1;
+    return;
+  }
   // (combat.js killMob → m.onDeath: only for a player's killing blow)
   const F = game.warfare.forceOfEnt(m), src = killer?.owner || killer || m.pfoe?.e || null;
   if (F && src) repHit(game, m, src, true);
@@ -986,7 +995,7 @@ function morale(game, F) {
   F.rallyT -= WAR.tick;
   F.rallyB = F.genDead ? 0 : F.rallyB * M.rallyDecay; // (a rally's heart fades between the shouts)
   F.bonus = game.worldTime < (F.foeGenT ?? -1e9) ? M.foeGen : 0; // (the enemy's general fell: + for a while)
-  const base = M.start - loss * M.perLoss - (F.genDead ? M.general : 0) - out + F.bonus;
+  const base = M.start - loss * M.perLoss - (F.genDead ? M.general : 0) - out + F.bonus + (F.evMor || 0); // (evMor: a siege's events — siegeAI.js moraleEvents)
   if (gen && F.rallyT <= 0 && base + F.rallyB < 88 && FIGHTING.has(F.phase) && F.phase !== 'rout' && F.phase !== 'retreat') {
     F.rallyT = M.rallyEvery; F.rallyB = Math.min(32, F.rallyB + M.rally);
     gen.action = { type: 'cast', t: 0, dur: 1.2 }; gen._rallyT = game.worldTime;
@@ -1175,6 +1184,7 @@ function debugForce(game, id) {
   if (!F) return null;
   return {
     id: F.id, tag: F.tag, k: F.k, kind: F.kind, sid: F.sid, phase: F.phase, n: F.n, n0: F.n0, dead: F.dead, killed: F.killed, lv: F.lv, morale: Math.round(F.morale ?? 0), rallyB: r2(F.rallyB || 0), bonus: F.bonus || 0, genDead: !!F.genDead, cap: F.cap, foe: F.foe,
+    gl: F.gl | 0, evMor: r2(F.evMor || 0), handBack: !!F.handBack,
     deploy: F.deploy ? { x: r2(F.deploy.x), y: r2(F.deploy.y) } : null, bt: F.bt ? { cx: r2(F.bt.cx), cy: r2(F.bt.cy), ux: r2(F.bt.ux), uy: r2(F.bt.uy) } : null, suspended: !!F.sg?.suspended,
     x: r2(F.x), y: r2(F.y), anchor: F.anchor ? { x: r2(F.anchor.x), y: r2(F.anchor.y) } : null, t: r2(F.t ?? 0), away: F.away?.size || 0, leaving: !!F.leaving, done: !!F.done,
     live: F.live ? [...F.live.values()].map((m) => ({ nid: m.nid, i: m.soldier.i, role: m.soldier.role, x: r2(m.x), y: r2(m.y), z: r2(m.z || 0), lv: m.lv | 0, hp: Math.round(m.hp), dead: !!m.dead, order: m.order?.k || null, foe: m.foe ? (m.foe.nid || (m.foe.pid ? 'p:' + m.foe.pid : 'player')) : null, act: m.action?.type || null, state: m.state })) : [],
