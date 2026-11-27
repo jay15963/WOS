@@ -25,12 +25,13 @@
 // earned helping a side); snapshot / save `war`, digest part `war`. The soldiers are host creatures (net/entities.js).
 
 import { WAR, CRIES, SHARE } from './content/soldiers.js';
-import { WAR as RW } from './content/war.js';
+import { WAR as RW, powerOf } from './content/war.js';
+import { fieldAt, fieldScore, siegeField, siegeFieldScore } from './fieldsite.js';
 import {
   spawnSoldier, decorateSoldier, soldierLabel, soldierBrain, separate, playerMayHurt, soldierHurt, crestOf, atWar, ownerOf, solNear,
   FIGHTING, isPlayer, identity, ROLE_OF,
 } from './soldier.js';
-import { siegeTick, siegeSetup, siegeEnd, siegeThreat, siegeTowers, siegeStatus, siegeReport, siegeLoad, planWhy } from './siegeAI.js';
+import { siegeTick, siegeSetup, siegeEnd, siegeSuspend, siegeResume, siegeThreat, siegeTowers, siegeStatus, siegeReport, siegeLoad, planWhy } from './siegeAI.js';
 import { allPlayers, inAnyView } from './players.js';
 import { uidOf, memberOf } from './eco.js';
 import { damageStructure, isEngineObj } from './siege.js';
@@ -60,6 +61,7 @@ export function installWarfare(game) {
     sync: (army) => sync(game, army), // (3a → 3b, every pass while live: the force in the army's shape and numbers now)
     leave: (id) => { const F = W.forces.get(id); if (F) leave(game, F); },
     merge: (from, into) => absorb(game, W.forces.get(from), W.forces.get(into)), // (3a merged a contingent into an army: its soldiers on the ground join that army's force)
+    campOf: (id) => { const F = W.forces.get(id), P = F?.sg?.plan; return P && !F.done && P.camp ? [P.camp.x, P.camp.y] : null; }, // (the camp a siege on the ground raised — game/realms.js startBattle: the besiegers fight there)
     rosterOf: (army) => rosterOf(game, army),
     rosterList: (army) => rosterList(game, army),
     startSiege: (spec) => startSiege(game, spec),
@@ -276,20 +278,68 @@ export function startBattle(game, a, b) {
   const FB = newForce(game, { ...b, id: b.id, at: B, army: armyOf(b) }, 'battle');
   return pairBattle(game, FA, FB);
 }
-// two forces (new, or morphed from the columns they came in) set up as the two sides of one battle: the field is the
-// middle between the armies' places (3a's rows; a debug force: where it stands), each side deploys gap/2 from it
+// two forces (new, or morphed from the columns they came in) set up as the two sides of one battle. Armies of 3a: each
+// deploys at its row's place (3a put them gap / 2 either side of the battle's centre bx, by on open ground — realms.js
+// startBattle; the besiegers campOff before their camp), facing the other; a debug force / a skirmish's side: the field is the middle between
+// them, each deploys gap / 2 from it. Every side starts at once in deploy at its deploy point — the soldiers still away
+// from their slots walk there without fighting (eng 0) until the line is formed (owner: "as batalhas apenas juntam todos
+// os soldados em um único ponto"). The ground checked once (fieldOk): 3a's field picked far from the players (the chunks not
+// loaded there) too closed (< 0.6 open) → open ground near it (fieldsite.js fieldAt; about a siege: siegeField, turned
+// about the camp) and 3a rewrites the rows (bf: both, or only the besiegers' foe's)
 function pairBattle(game, FA, FB) {
   FA.foe = FB.id; FB.foe = FA.id;
-  const at = (F) => { const a = F.army ? game.realms?.armies?.get(F.id) : null; return a ? [FA.anchor.x + game.world.dx(a.x, FA.anchor.x), a.y] : [F.anchor.x, F.anchor.y]; };
-  const A = at(FA), B = at(FB);
-  // the field: the middle between them, each side deploys gap/2 from it, facing the other
-  const cx = (A[0] + B[0]) / 2, cy = (A[1] + B[1]) / 2, dx = B[0] - A[0], dy = B[1] - A[1], d = Math.hypot(dx, dy) || 1, ux = dx / d, uy = dy / d;
+  const w = game.world, RR = game.realms, gap = WAR.battle.gap, ref = FA.anchor.x, nx = (x) => ref + w.dx(x, ref);
+  const rowOf = (F) => { const a = F.army ? RR?.armies?.get(F.id) : null; return a && a.state === 'battle' ? a : null; };
+  const ra = rowOf(FA), rb = rowOf(FB), rows = !!(ra && rb && ra.foe === FB.id && rb.foe === FA.id);
+  const at = (F, a) => (a ? [nx(a.x), a.y] : [nx(F.anchor.x), F.anchor.y]);
+  const A = at(FA, ra), B = at(FB, rb);
+  let cx = (A[0] + B[0]) / 2, cy = (A[1] + B[1]) / 2, dx = B[0] - A[0], dy = B[1] - A[1];
+  if (rows && (ra.bx || ra.by)) { cx = nx(ra.bx); cy = ra.by; }
+  let d = Math.hypot(dx, dy) || 1, ux = dx / d, uy = dy / d;
+  let dA = rows ? { x: A[0], y: A[1] } : { x: cx - ux * gap / 2, y: cy - uy * gap / 2 }, dB = rows ? { x: B[0], y: B[1] } : { x: cx + ux * gap / 2, y: cy + uy * gap / 2 };
+  // (a battle about a siege: the besiegers' row is their camp — their line forms campOff before it, toward the other
+  //  side's row — realms.js startBattle)
+  const siegeOf = (a) => (a?.phase || '').startsWith('siege/'), sA = rows && siegeOf(ra), sB = rows && siegeOf(rb), off = WAR.battle.campOff;
+  const P = sA ? A : sB ? B : null, Q = sA ? B : A;
+  let vx = 0, vy = 0;
+  if (P && !(sA && sB)) {
+    const ql = Math.hypot(Q[0] - P[0], Q[1] - P[1]) || 1;
+    vx = (Q[0] - P[0]) / ql; vy = (Q[1] - P[1]) / ql;
+    const dp = { x: P[0] + vx * off, y: P[1] + vy * off };
+    if (sA) dA = dp; else dB = dp;
+  }
+  // (the ground, once: a battle by the rows — about a siege, the besiegers stay at their camp: the field turned about it,
+  //  only the other side's row moves — fieldsite.js siegeField)
+  if (rows && !FA.fieldOk && !FB.fieldOk && !(sA && sB) && game.net.auth) {
+    FA.fieldOk = FB.fieldOk = true;
+    let moved = false;
+    if (P) {
+      const sc = siegeFieldScore(game, P[0], P[1], vx, vy, gap, off);
+      if (sc < 0.6) {
+        const f = siegeField(game, P[0], P[1], vx, vy, gap, off);
+        if (f && f.sc > sc + 0.05) {
+          cx = f.cx; cy = f.cy; ux = sA ? f.vx : -f.vx; uy = sA ? f.vy : -f.vy; moved = true;
+          const dp = { x: P[0] + f.vx * off, y: P[1] + f.vy * off }, dq = { x: P[0] + f.vx * (off + gap), y: P[1] + f.vy * (off + gap) };
+          if (sA) { dA = dp; dB = dq; } else { dB = dp; dA = dq; }
+        }
+      }
+    } else {
+      const sc = fieldScore(game, cx, cy, ux, uy, gap);
+      if (sc < 0.6) {
+        const f = fieldAt(game, cx, cy, ux, uy, gap);
+        if (f && f.sc > sc + 0.05) {
+          cx = f.cx; cy = f.cy; ux = f.ux; uy = f.uy; moved = true;
+          dA = { x: cx - ux * gap / 2, y: cy - uy * gap / 2 }; dB = { x: cx + ux * gap / 2, y: cy + uy * gap / 2 };
+        }
+      }
+    }
+    if (moved) { try { RR?.report?.(FA.id, { bf: [r2(w.wrapPos ? w.wrapPos(cx) : cx), r2(cy), r2(ux), r2(uy)] }); } catch (e) { console.error(e); } }
+  }
   const bt = { cx, cy, ux, uy, t: 0, end: 0, winner: null };
-  for (const [F, s] of [[FA, -1], [FB, 1]]) {
+  for (const [F, s, dp] of [[FA, -1, dA], [FB, 1, dB]]) {
     F.bt = bt; F.face = { x: -s * ux, y: -s * uy }; F.fx = F.face.x; F.fy = F.face.y;
-    F.deploy = { x: cx + s * ux * WAR.battle.gap / 2, y: cy + s * uy * WAR.battle.gap / 2 };
-    const far = Math.hypot(F.anchor.x - F.deploy.x, F.anchor.y - F.deploy.y);
-    if (far < 6) { F.anchor = { ...F.deploy }; F.phase = 'deploy'; }
+    F.deploy = { x: dp.x, y: dp.y };
+    F.anchor = { ...F.deploy }; F.phase = 'deploy'; F.t = 0; F.ready = false; F.formT = 0;
     publish(game, F, true);
   }
   shout(game, FA, `Batalha! O Reino de ${FA.name} enfrenta o Reino de ${FB.name}`, cx, cy);
@@ -403,7 +453,7 @@ export function finishForce(game, F, outcome = null) {
 }
 function endForce(game, F, quiet = false) {
   const W = game.warfare;
-  if (F.kind === 'siege') siegeEnd(game, F);
+  if (F.kind === 'siege' || F.sg) siegeEnd(game, F); // (a siege suspended by a battle about it: its camp too)
   for (const m of [...(F.live?.values() || []), ...(F.away?.values() || [])]) dropSoldier(game, F, m);
   if (F.tag) W.tagOf.delete(F.tag);
   W.forces.delete(F.id);
@@ -451,8 +501,13 @@ function morph(game, F, kind, a) {
   const W = game.warfare;
   W.stats.morphs++;
   report(game, F); // (the deaths so far, under the old shape)
-  if (F.sg) { siegeEnd(game, F); F.sg = null; } // (a siege ended — a real lift, a place taken, a relief battle: its camp struck)
-  Object.assign(F, { ff: null, slotOf: null, rear: null, bt: null, deploy: null, ready: false, foe: null, path: [], kind, done: false, leaving: false, phase: 'march', t: 0, T: 0, repT: 0, spawnWait: null, spawnBurst: null });
+  // (a siege into a battle about it — a relief at its camp, a march passing it: suspended, its camp and engines stand, the
+  //  same plan taken up again if it wins · back to its siege: resumed · anything else — a real lift, a place taken: its
+  //  camp struck)
+  const about = (a?.phase || '').startsWith('siege/');
+  if (F.sg && kind === 'battle' && F.kind === 'siege' && about) siegeSuspend(game, F);
+  else if (F.sg && !(kind === 'siege' && F.sg.suspended && F.sg.sid === a.target) && !(kind === 'battle' && F.sg.suspended && about)) { siegeEnd(game, F); F.sg = null; }
+  Object.assign(F, { ff: null, slotOf: null, rear: null, bt: null, deploy: null, ready: false, foe: null, path: [], kind, done: false, leaving: false, phase: kind === 'battle' ? 'deploy' : 'march', t: 0, T: 0, repT: 0, spawnWait: null, spawnBurst: null, fieldOk: false, foeGenT: -1e9 });
   Object.assign(F, { n0: Math.max(1, F.n), dead: 0, repDead: 0, rallyB: 0, rallyT: 0, sid: a.target >= 0 ? a.target : null, army: a, eng: engObj(a.eng), lv: Math.max(1, a.lv | 0 || F.lv) });
   for (const m of [...F.live.values()]) {
     if (m.dead) continue;
@@ -462,7 +517,7 @@ function morph(game, F, kind, a) {
   const low = game.quality === 'low' ? WAR.cap.low : 1, cap = Math.max(4, Math.floor((kind === 'siege' ? WAR.cap.siege : WAR.cap.side) * low));
   const over = [...F.live.values()].filter((m) => !m.dead && m.soldier.role !== 'general').sort((p, q) => q.soldier.i - p.soldier.i);
   for (let c = aliveIn(F); c > cap && over.length; c--) retire(game, F, over.shift());
-  if (kind === 'siege') siegeSetup(game, F, siegeSpec(a));
+  if (kind === 'siege') { if (F.sg?.suspended) siegeResume(game, F); else siegeSetup(game, F, siegeSpec(a)); }
   else if (kind === 'march') { F.path = a.state === 'march' || a.state === 'retreat' ? routeAhead(game, a, F) : []; F.routeKey = game.realms?.routeOf?.(a)?.key; }
   publish(game, F, true);
 }
@@ -881,7 +936,11 @@ function restoreSaved(game) {
 function death(game, F, m) {
   const u = F.units[m.soldier.i];
   if (u && !u.dead) { u.dead = true; F.dead++; F.n = Math.max(0, F.n - 1); F.dl?.push(u.i); F.ros?.dead.add(u.i); }
-  if (m.soldier.role === 'general' && !F.genDead) { F.genDead = true; shout(game, F, `O general do Reino de ${F.name} caiu!`, m.x, m.y); }
+  if (m.soldier.role === 'general' && !F.genDead) {
+    F.genDead = true; F.rallyB = 0; // (no more rallies: what the general's shouts held up goes at once)
+    shout(game, F, `O general do Reino de ${F.name} caiu!`, m.x, m.y);
+    if (F.kind === 'battle' && F.foe) { const O = game.warfare.forces.get(F.foe); if (O) O.foeGenT = game.worldTime + WAR.morale.foeGenT; } // (the other side takes heart)
+  }
   m.order = null; m.job = null;
   if (F.kind === 'battle' && F.foe) { const O = game.warfare.forces.get(F.foe); if (O) O.killed++; }
   publish(game, F);
@@ -925,7 +984,9 @@ function morale(game, F) {
   // the general rallies the line now and then while it wavers (a shout, the standard raised)
   const gen = [...F.live.values()].find((m) => m.soldier.role === 'general' && !m.dead);
   F.rallyT -= WAR.tick;
-  const base = M.start - loss * M.perLoss - (F.genDead ? M.general : 0) - out;
+  F.rallyB = F.genDead ? 0 : F.rallyB * M.rallyDecay; // (a rally's heart fades between the shouts)
+  F.bonus = game.worldTime < (F.foeGenT ?? -1e9) ? M.foeGen : 0; // (the enemy's general fell: + for a while)
+  const base = M.start - loss * M.perLoss - (F.genDead ? M.general : 0) - out + F.bonus;
   if (gen && F.rallyT <= 0 && base + F.rallyB < 88 && FIGHTING.has(F.phase) && F.phase !== 'rout' && F.phase !== 'retreat') {
     F.rallyT = M.rallyEvery; F.rallyB = Math.min(32, F.rallyB + M.rally);
     gen.action = { type: 'cast', t: 0, dur: 1.2 }; gen._rallyT = game.worldTime;
@@ -964,13 +1025,20 @@ function battleTick(game, F) {
     case 'march': {
       formation(game, F, true);
       if (lag() < 0.4 && moveAnchor(F.deploy.x, F.deploy.y, sp.march)) setPhase(game, F, 'deploy');
-      orders(game, F, 'slot', { eng: 4 });
+      orders(game, F, 'slot', { eng: 0, archerEng: 0 }); // (walking to the field: no fight on the way)
       break;
     }
     case 'deploy': {
       formation(game, F);
-      orders(game, F, 'slot', { eng: 4 });
-      const ready = lag() < 0.2 || F.t > 12;
+      // (forming: the soldiers still away from their slots walk there without fighting — the line formed, they stand
+      //  ready, the archers with their range)
+      orders(game, F, 'slot', F.ready ? { eng: 4 } : { eng: 0, archerEng: 0 });
+      // (ready: the line formed — or near enough for 12 s (a few held up by the ground); the soldiers still walking from
+      //  far — a deploy point away from where the column stood — keep walking, never into a fight: only a minute's wait
+      //  for those that cannot get there at all)
+      const L = lag();
+      F.formT = L < 0.35 ? (F.formT || 0) + WAR.tick : 0; F.lag = L;
+      const ready = L < 0.2 || F.formT > 12 || F.t > 60;
       F.ready = ready;
       if (ready && !F.hold && (!O || O.ready || O.phase === 'advance' || O.phase === 'clash') && F.t > 3) setPhase(game, F, 'advance', CRIES.charge); // (hold: a skirmish's countdown)
       break;
@@ -1008,13 +1076,23 @@ function battleTick(game, F) {
       break;
     }
   }
+  // (the battle ended in this tick — both sides settled, an army's force already in its next shape: nothing more here)
+  if (W.forces.get(F.id) !== F || F.kind !== 'battle' || F.done || F.phase === 'end') return;
   // morale broken: the line breaks and runs
   if (F.phase !== 'rout' && F.phase !== 'won' && F.phase !== 'march' && (F.morale < WAR.morale.rout || F.n <= 0)) {
     setPhase(game, F, 'rout', CRIES.rout);
     if (O && O.phase !== 'rout') setPhase(game, O, 'won');
     bt.winner = O?.id || null;
   }
-  if (F.T > B.maxT && F.phase !== 'rout' && F.phase !== 'won') { setPhase(game, F, 'rout', CRIES.rout); if (O && O.phase !== 'won' && O.phase !== 'rout') setPhase(game, O, 'won'); }
+  // too long: the weaker side gives way — what is left of its strength (powerOf × the share still standing), not the order
+  // the forces tick in
+  if (F.T > B.maxT && F.phase !== 'rout' && F.phase !== 'won') {
+    const st = (G) => powerOf(G.n, G.lv) * (G.n / Math.max(1, G.n0));
+    const L = !O || O.phase === 'rout' || O.phase === 'won' || st(F) <= st(O) ? F : O, Wn = L === F ? O : F;
+    setPhase(game, L, 'rout', CRIES.rout);
+    if (Wn && Wn.phase !== 'won' && Wn.phase !== 'rout') setPhase(game, Wn, 'won');
+    bt.winner = Wn?.id || null;
+  }
 }
 // every living soldier to its slot (archers with their range)
 function orders(game, F, k, { eng = 4, archerEng = WAR.archer.range * 0.8 } = {}) {
@@ -1096,7 +1174,8 @@ function debugForce(game, id) {
   const W = game.warfare, F = id ? W.forces.get(id) : [...W.forces.values()][0];
   if (!F) return null;
   return {
-    id: F.id, tag: F.tag, k: F.k, kind: F.kind, sid: F.sid, phase: F.phase, n: F.n, n0: F.n0, dead: F.dead, killed: F.killed, lv: F.lv, morale: Math.round(F.morale ?? 0), cap: F.cap, foe: F.foe,
+    id: F.id, tag: F.tag, k: F.k, kind: F.kind, sid: F.sid, phase: F.phase, n: F.n, n0: F.n0, dead: F.dead, killed: F.killed, lv: F.lv, morale: Math.round(F.morale ?? 0), rallyB: r2(F.rallyB || 0), bonus: F.bonus || 0, genDead: !!F.genDead, cap: F.cap, foe: F.foe,
+    deploy: F.deploy ? { x: r2(F.deploy.x), y: r2(F.deploy.y) } : null, bt: F.bt ? { cx: r2(F.bt.cx), cy: r2(F.bt.cy), ux: r2(F.bt.ux), uy: r2(F.bt.uy) } : null, suspended: !!F.sg?.suspended,
     x: r2(F.x), y: r2(F.y), anchor: F.anchor ? { x: r2(F.anchor.x), y: r2(F.anchor.y) } : null, t: r2(F.t ?? 0), away: F.away?.size || 0, leaving: !!F.leaving, done: !!F.done,
     live: F.live ? [...F.live.values()].map((m) => ({ nid: m.nid, i: m.soldier.i, role: m.soldier.role, x: r2(m.x), y: r2(m.y), z: r2(m.z || 0), lv: m.lv | 0, hp: Math.round(m.hp), dead: !!m.dead, order: m.order?.k || null, foe: m.foe ? (m.foe.nid || (m.foe.pid ? 'p:' + m.foe.pid : 'player')) : null, act: m.action?.type || null, state: m.state })) : [],
     siege: F.kind === 'siege' ? siegeStatus(game, F) : null,

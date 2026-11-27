@@ -37,6 +37,8 @@ import { uidOf, profileOf } from './eco.js';
 import { GI } from './content/eco.js';
 import { DAY_LENGTH } from './calendar.js';
 import { Heap } from '../world/planet/noise.js';
+import { WAR as SW } from './content/soldiers.js';
+import { fieldAt as fieldNear, fieldScore, siegeField as siegeNear } from './fieldsite.js';
 
 const DAYLEN = (game) => game.env?.dayLength || DAY_LENGTH;
 const HOURLEN = (game) => DAYLEN(game) / 24;
@@ -337,6 +339,8 @@ export function installRealms(game) {
     newsFor: (k, n = 8) => R.news.filter((r) => r[4] === k || r[5] === k || (r[6] >= 0 && ownerOf(game, r[6]) === k)).slice(-n).reverse(),
     capture: (sid, k, o = null) => { if (!game.net.auth) return false; const a = o?.army ? R.armies.get(o.army) : null; return hostCapture(game, sid, k, a, game.worldTime, a ? { live: true, n: o.n } : null); },
     report: (id, r) => hostReport(game, id, r),
+    fieldAt: (mx, my, ux, uy) => fieldAt(game, mx, my, ux, uy), // (host: open ground for a battle near (mx, my) — game/warfare.js pairBattle; tests)
+    fieldScore: (cx, cy, ux, uy) => fieldScore(game, cx, cy, ux, uy, GAP),
     settle: (id, r) => hostSettle(game, id, r),
     reward: (pid, k, d, why = '') => {
       if (!game.net.auth || !(k >= 0) || !d) return false;
@@ -451,6 +455,22 @@ function arrive(game, a, t) {
   if (a.mission === 'relief') {
     const S = siegeIndex(game).get(T);
     if (S && atWar(game, a.k, S.k) && S.state === 'siege') { startBattle(game, { ...copy(a), x: here[0], y: here[1] }, S, t, T); return; }
+    if (S && atWar(game, a.k, S.k) && S.state === 'battle') {
+      // the besiegers are fighting a relief at their camp (the siege stands: siegeIndex): this one joins the battle on its
+      // own kingdom's side — its soldiers fight there (on the ground: the contingent joins that force) — never into the
+      // garrison while the siege stands; another kingdom's relief there goes home
+      const f = R.armies.get(S.foe);
+      if (f && f.state === 'battle' && f.foe === S.id && f.k === a.k) {
+        const b = copy(f); b.n += a.n; b.n0 += a.n; b.bn += a.n;
+        R.H.acc.delete(a.id);
+        emitArmy(game, b);
+        game.net.emit('realm.army', { del: a.id });
+        if (f.live) { try { game.warfare?.merge?.(a.id, f.id); game.warfare?.sync?.(R.armies.get(f.id)); } catch (e) { console.error(e); } }
+        return;
+      }
+      goHome(game, { ...copy(a), x: here[0], y: here[1], state: 'camp' }, t);
+      return;
+    }
     // no siege any more: part of it stays to strengthen the place, the rest goes home
     const hg = homeOf(game, T), room = Math.max(0, capOf(s) - (hg?.n || 0)), stay = own === a.k ? Math.min(room, a.n) : 0;
     if (stay >= a.n) { R.H.acc.delete(a.id); game.net.emit('realm.army', { del: a.id, gar: [[T, hg.n + stay]] }); return; }
@@ -463,6 +483,7 @@ function arrive(game, a, t) {
   const S = siegeIndex(game).get(T);
   if (S && S.k === a.k) { // (joins the siege already there)
     const b = copy(S); b.n += a.n; b.n0 += a.n; for (let i = 0; i < 4; i++) b.eng[i] += a.eng[i];
+    if (b.state === 'battle') b.bn += a.n; // (its siege is fighting a relief at the camp: they join the battle)
     R.H.acc.delete(a.id);
     emitArmy(game, b);
     game.net.emit('realm.army', { del: a.id });
@@ -510,36 +531,83 @@ function nearSid(game, x, y) {
   for (const s of realm.settlements) { const d = Math.hypot(game.world.dx(s.x, x), s.y - y); if (d < bd) { bd = d; best = s.id; } }
   return best;
 }
-const BSIDE = 1.5; // tiles: each army from the battle's point, on its own side (the direction 3b deploys along)
 // a's heading on its road now (radians), or null
 function headingOf(game, a, t) {
   const g = (a.state === 'march' || a.state === 'retreat') ? routeOf(game, a) : null;
   return g && g.len > 0 ? along(game, g, Math.min(distAt(a, t), g.len))[2] : null;
 }
-// at: where the battle is (a siege camp) — else half-way between them. Each army stands a little on its own side of it (the
-// line from one to the other: 3b deploys the two sides along it, facing each other — both on one point, every soldier of
-// both came out in one heap; owner: "as batalhas apenas juntam todos os soldados em um único ponto")
-function startBattle(game, a, b, t, sid = -1, at = null) {
-  const H = game.realms.H, WF = game.warfare;
+// the field of a battle (docs/ref/ARMY-AI-PLAN.md C.11; owner: "as batalhas apenas juntam todos os soldados em um único
+// ponto"): its centre (bx, by) on open ground near the meeting point — fieldAt (game/fieldsite.js: 9 candidates about the
+// midpoint, the ground the soldiers walk; only where the chunks are loaded here — else the midpoint) — and the line
+// between the two armies u (from a to b, turned with the field). Host only
+const GAP = SW.battle.gap; // tiles between the two lines (3b deploys each side gap / 2 from the centre)
+const OFF = SW.battle.campOff; // tiles: a battle about a siege — the besiegers' line before their camp's middle (the row stays at the camp)
+// (tests: game.realms._noField — the field not looked for, as where the chunks are not loaded here: 3b's ground check on
+//  materialize — warfare.js pairBattle, bf — then moves it)
+function fieldAt(game, mx, my, ux, uy) {
+  const f = game.realms._noField ? null : fieldNear(game, mx, my, ux, uy, GAP);
+  return f ? { cx: f.cx, cy: f.cy, ux: f.ux, uy: f.uy, sc: f.sc } : { cx: mx, cy: my, ux, uy, sc: -1 };
+}
+// two armies at war meet (a march, a camp, a siege): both become state battle (their clocks stopped where they stand —
+// d0 / t0: they go on from there), each deployed gap / 2 from the battle's centre on its own side, facing the other (3b
+// plays it there near the players). A siege involved (a march passing its camp, a relief): the besiegers fight at their
+// camp — on the ground the camp 3b raised (siegeAI.js plan: out of the walls' reach), else their row's place: their row
+// stays there, their line forms campOff before it toward the other army, the battle's centre gap / 2 beyond, turned about
+// the camp where that ground is closed (fieldsite.js siegeField: never into the place); the camp and the engines stand (the siege is suspended, not
+// lifted — game/warfare.js morph). A muster camp at its place: the battle beside the place, toward the other army (the
+// field near there — never centred in the town); else the field near the middle
+function startBattle(game, a, b, t, sid = -1) {
+  const H = game.realms.H, WF = game.warfare, w = game.world;
   // (a side whose fight 3b is ending — its siege took the place, its battle is a rout / a win — is not in the field yet:
   //  3b settles it first, then it may meet whoever is there)
   if (WF && [a, b].some((x) => { const F = WF.forces.get(x.id); return F && finishing(F); })) return false;
-  const A = copy(a), B = copy(b), mx = at ? at[0] : b.x + game.world.dx(a.x, b.x) / 2, my = at ? at[1] : (a.y + b.y) / 2;
-  let ux = game.world.dx(b.x, a.x), uy = b.y - a.y, ud = Math.hypot(ux, uy);
-  if (ud < 0.5) { const h = headingOf(game, a, t) ?? headingOf(game, b, t), s = headingOf(game, a, t) != null ? 1 : -1; ux = h != null ? Math.cos(h) * s : 1; uy = h != null ? Math.sin(h) * s : 0; ud = Math.hypot(ux, uy) || 1; }
-  ux /= ud; uy /= ud;
+  const A = copy(a), B = copy(b);
+  const R2 = (v) => Math.round(v * 100) / 100, wp = (x) => (w.wrapPos ? w.wrapPos(x) : x);
   for (const [o, f] of [[A, B], [B, A]]) {
     const g = routeOf(game, o === A ? a : b);
     const d = (o.state === 'march' || o.state === 'retreat') && g ? Math.min(distAt(o, t), g.len) : o.d0;
     o.phase = (o.state + '/' + (o.phase || '')).slice(0, 16);
-    Object.assign(o, { state: 'battle', foe: f.id, bn: o.n, d0: Math.round(d * 100) / 100, t0: Math.round(t * 100) / 100, v: 0 });
+    Object.assign(o, { foe: f.id, bn: o.n, d0: Math.round(d * 100) / 100, t0: Math.round(t * 100) / 100, v: 0 });
   }
-  A.x = Math.round((mx - ux * BSIDE) * 100) / 100; A.y = Math.round((my - uy * BSIDE) * 100) / 100; // (they meet half-way: the battle is there,
-  B.x = Math.round((mx + ux * BSIDE) * 100) / 100; B.y = Math.round((my + uy * BSIDE) * 100) / 100; //  each a step on its own side)
+  // the besiegers (they stand at their camp): live, the camp 3b raised
+  const sieger = [A, B].find((o) => o.phase.startsWith('siege/')) || null;
+  const cp = sieger ? WF?.campOf?.(sieger.id) : null;
+  if (cp) { sieger.x = R2(wp(cp[0])); sieger.y = R2(cp[1]); }
+  let ux = w.dx(B.x, A.x), uy = B.y - A.y, ud = Math.hypot(ux, uy);
+  if (ud < 0.5) { const h = headingOf(game, a, t) ?? headingOf(game, b, t), s = headingOf(game, a, t) != null ? 1 : -1; ux = h != null ? Math.cos(h) * s : 1; uy = h != null ? Math.sin(h) * s : 0; ud = Math.hypot(ux, uy) || 1; }
+  ux /= ud; uy /= ud;
+  let cx, cy;
+  if (sieger) {
+    // (v: from the camp toward the other army — u from A to B: v = u for A, −u for B)
+    // (their row stays at the camp; their line forms SW.battle.campOff before it — game/warfare.js pairBattle)
+    const s = sieger === A ? 1 : -1, f = game.realms._noField ? null : siegeNear(game, sieger.x, sieger.y, s * ux, s * uy, GAP, OFF);
+    if (f) { ux = s * f.vx; uy = s * f.vy; }
+    cx = sieger.x + s * ux * (OFF + GAP / 2); cy = sieger.y + s * uy * (OFF + GAP / 2);
+  } else {
+    let mx = B.x + w.dx(A.x, B.x) / 2, my = (A.y + B.y) / 2;
+    // (a muster camp at its place, the other army there: the field out of the town toward it — its centre past the
+    //  town's radius + 30, so the camp's line stands just outside the town and the other line beyond)
+    const cm = [A, B].find((o) => o.phase.startsWith('camp/')) || null, sc = cm ? realmOf(game).settlements[nearSid(game, cm.x, cm.y)] : null;
+    if (sc && Math.hypot(w.dx(cm.x, sc.x), cm.y - sc.y) < (sc.r || 20) + 8) {
+      const o = cm === A ? B : A, s = cm === A ? 1 : -1;
+      let vx = w.dx(o.x, sc.x), vy = o.y - sc.y, vl = Math.hypot(vx, vy);
+      if (vl < 1) { vx = s * ux; vy = s * uy; vl = 1; }
+      vx /= vl; vy /= vl;
+      const D = (sc.r || 20) + 32;
+      mx = sc.x + vx * D; my = sc.y + vy * D; ux = s * vx; uy = s * vy;
+    }
+    const f = fieldAt(game, mx, my, ux, uy); cx = f.cx; cy = f.cy; ux = f.ux; uy = f.uy;
+  }
+  for (const [o, s] of [[A, -1], [B, 1]]) {
+    o.state = 'battle';
+    if (o !== sieger) { o.x = R2(wp(cx + s * ux * GAP / 2)); o.y = R2(cy + s * uy * GAP / 2); }
+    o.bx = R2(wp(cx)); o.by = R2(cy);
+  }
   H.acc.set(A.id, { b: 0, s: 0 }); H.acc.set(B.id, { b: 0, s: 0 });
-  const where = sid >= 0 ? sid : nearSid(game, mx, my);
+  const where = sid >= 0 ? sid : nearSid(game, cx, cy);
   emitArmy(game, A);
   emitArmy(game, B, { news: A.n + B.n >= WAR.battle.newsMin ? ['battle', A.k, B.k, where, A.n + B.n] : undefined }); // (a skirmish of a few: no news)
+  return true;
 }
 function battleRound(game, a, b, t, roll) {
   const B = WAR.battle, pa = powerOf(a.n, a.lv), pb = powerOf(b.n, b.lv);
@@ -557,7 +625,8 @@ function battleRound(game, a, b, t, roll) {
 function resume(game, o, t) {
   const [st, ph] = (o.phase || 'march/').split('/');
   o.state = st === 'siege' || st === 'camp' ? st : st === 'retreat' ? 'retreat' : 'march';
-  o.phase = ph && ph !== 'halt' ? ph : ''; o.foe = ''; o.bn = 0; // (a column halted by a player fighting it: it marches on)
+  o.phase = ph && ph !== 'halt' ? ph : ''; o.foe = ''; o.bn = 0; o.bx = 0; o.by = 0; // (a column halted by a player fighting it: it marches on)
+  if (o.state === 'camp' && o.phase === 'muster') { const s = realmOf(game).settlements[o.home]; if (s) { o.x = s.x; o.y = s.y; } } // (a muster back at its place: it fought beside the town)
   if (o.state === 'march' || o.state === 'retreat') { o.t0 = Math.round(t * 100) / 100; o.v = WAR.march; }
   return o;
 }
@@ -731,7 +800,23 @@ function hostReport(game, id, r) {
   if (r.gd && !b.gd) { b.gd = 1; ch = true; }
   if (r.halt === 1) ch = haltOn(game, b, t) || ch;
   else if (r.halt === 0) ch = haltOff(game, b, t) || ch;
+  // (bf: 3b found the battle's ground too closed and picked open ground near it — once: the rows rewritten, this army
+  //  gap / 2 behind the centre, its foe gap / 2 ahead; a battle about a siege: the besiegers stand at their camp — only
+  //  the other side's row moves, 3b turned the field about the camp)
+  let fo = null;
+  if (Array.isArray(r.bf) && r.bf.length === 4 && r.bf.every(Number.isFinite) && b.state === 'battle') {
+    const f = R.armies.get(b.foe), [cx, cy, ux0, uy0] = r.bf, ul = Math.hypot(ux0, uy0) || 1, ux = ux0 / ul, uy = uy0 / ul, w = game.world, R2 = (v) => Math.round(v * 100) / 100, wp = (x) => (w.wrapPos ? w.wrapPos(x) : x);
+    const sb = (b.phase || '').startsWith('siege/'), sf = (f?.phase || '').startsWith('siege/');
+    if (f && f.state === 'battle' && f.foe === id && !(sb && sf)) {
+      Object.assign(b, { bx: R2(wp(cx)), by: R2(cy) });
+      if (!sb) Object.assign(b, { x: R2(wp(cx - ux * GAP / 2)), y: R2(cy - uy * GAP / 2) });
+      fo = copy(f); Object.assign(fo, { bx: b.bx, by: b.by });
+      if (!sf) Object.assign(fo, { x: R2(wp(cx + ux * GAP / 2)), y: R2(cy + uy * GAP / 2) });
+      ch = true;
+    }
+  }
   if (ch) emitArmy(game, b);
+  if (fo) emitArmy(game, fo);
   return true;
 }
 // a live column stops to fight a player (3b's halt: 1): v 0 where its clock has it now (phase 'halt' — the only reason a
@@ -824,6 +909,7 @@ function liveGroups(game, t) {
       seen.add(q);
       const x = placeArmy(game, R.armies.get(q), t);
       pts.push(x.x, x.y);
+      if (x.state === 'battle' && (x.bx || x.by)) pts.push(x.bx, x.by); // (the battle's centre)
       const s = x.target >= 0 && (x.state === 'siege' || (x.state === 'battle' && (x.phase || '').startsWith('siege'))) ? S[x.target] : null;
       if (s) pts.push(s.x, s.y);
     }
@@ -1169,7 +1255,7 @@ function simStep(game, t, dt) {
     // at the camp, about the besieged place
     const S = a.state === 'siege' ? a : b.state === 'siege' ? b : null, M = S === a ? b : a;
     if (Math.hypot(game.world.dx(a.x, b.x), a.y - b.y) > (S && M.state === 'march' ? WAR.meetSiege : WAR.meet)) continue;
-    if (S) startBattle(game, M, S, t, S.target, [S.x, S.y]);
+    if (S) startBattle(game, M, S, t, S.target);
     else startBattle(game, a, b, t);
   }
   // musters: the main army sets out when its contingents have come (or after WAR.musterWait hours)

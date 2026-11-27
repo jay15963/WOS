@@ -1351,8 +1351,9 @@ Teste **WR11** (246 casos no mundo de teste em que a estrada mais curta cruzava 
 **A batalha em duas linhas** (apontamento do dono, 9/11/2026: "as batalhas apenas juntam todos os soldados em um único ponto
 agora, ao invés de ser igual o modo escaramuça onde tudo é posicionado corretamente"): quando dois exércitos se encontram
 (ou um passa perto de um cerco) o cálculo do mapa punha os dois exatamente no mesmo ponto; a batalha no chão (3b) arma os dois
-lados ao longo da reta de um ao outro — sem reta, os dois lados no mesmo lugar, todos num monte. Agora cada exército fica um
-passo (1,5 tile) do seu lado do ponto da batalha, do lado de onde veio (ou, se chegaram ao mesmo ponto, pelo rumo da marcha):
+lados ao longo da reta de um ao outro — sem reta, os dois lados no mesmo lugar, todos num monte. Agora cada exército fica a
+17 tiles (metade da distância entre as linhas) do seu lado do centro da batalha, do lado de onde veio (ou, se chegaram ao
+mesmo ponto, pelo rumo da marcha), o centro em chão aberto perto do encontro (§14 "O campo de batalha"; antes 1,5 tile):
 no chão os dois lados se armam separados, de frente um para o outro, como na escaramuça (`realms.js startBattle`). Teste
 **SM6** (falha sem a correção).
 
@@ -1681,8 +1682,8 @@ parâmetro), `net/entities.js`, `net/snapshot.js`, `net/digest.js`, `ui/overlay.
 
 ### A batalha campal
 
-`startBattle(a, b)` (ou dois exércitos da 3a que se encontram — `materialize` com `state 'battle'`): as duas forças
-**marcham em coluna** até o ponto de formar (17 tiles cada uma do meio), **formam as linhas** (infantaria na frente,
+`startBattle(a, b)` (ou dois exércitos da 3a que se encontram — `materialize` com `state 'battle'`): cada força começa
+já **formando** no seu ponto (17 tiles do centro da batalha — ver "O campo de batalha"), **forma as linhas** (infantaria na frente,
 largura 5–16, arqueiros 2 fileiras atrás, o general entre eles com o estandarte), **avançam** a passo (a linha espera os
 atrasados), os arqueiros **atiram** quando o inimigo entra no alcance (19 tiles), a 22 tiles as linhas **se chocam**
 (a infantaria caça o inimigo mais perto; arqueiros e general ficam atrás). **Moral** (0–100): −1,1 por % de baixas, −30
@@ -1915,6 +1916,55 @@ mesmos homens.
   `d0`) · HV11 a lista: dois exércitos diferentes, crescer de 40 para 60 guarda os 40 primeiros, o general morto
   continua morto depois do save e de uma nova entrega · HV12 um lado de batalha ainda esperando o outro (força `pending`)
   cujo exército sumiu é esquecido, e a guerra no chão segue (o tick não quebra).
+
+### O campo de batalha (plano dos exércitos, etapa M3 — `docs/ref/ARMY-AI-PLAN.md`)
+
+Pedido do dono: "as batalhas apenas juntam todos os soldados em um único ponto" — duas linhas, de frente, em campo aberto.
+
+- **O centro da batalha** (`bx`, `by` nas duas linhas da 3a; save e digest): quando dois exércitos se encontram,
+  `startBattle` procura chão aberto perto do meio (`fieldAt`, `game/fieldsite.js`): o próprio meio, deslocado 10 e 20
+  tiles para os lados, o eixo girado 22,5° e 45° — vale o primeiro com nota ≥ 0,75, senão o melhor. A nota é a do chão
+  onde os soldados andam (sem rocha, penhasco, água funda, árvore, construção) na faixa das duas linhas (17 + 6 tiles ao
+  longo, 12 para cada lado) e no corredor entre elas (onde avançam e se chocam), a pior das duas, −0,35 com um lugar a
+  menos de raio + 30. Só onde o chão está carregado no anfitrião; longe dos jogadores fica o meio. Cada exército fica a
+  **17 tiles** do centro (o `BSIDE` de 1,5 saiu), do seu lado, virado para o outro. Se a batalha começou longe e o chão
+  dali for fechado (< 0,6) quando os jogadores chegam, a 3b escolhe o campo uma vez e a 3a reescreve as duas linhas (`bf`).
+- **Com um cerco no meio** (uma marcha que passa pelo acampamento, um socorro): os sitiantes lutam **no acampamento** — o
+  que a 3b ergueu no chão (fora do alcance das muralhas), não o ponto da estrada onde a 3a parou; a linha da 3a fica ali.
+  No chão a linha deles se forma 14 tiles à frente do meio do acampamento (`WAR.battle.campOff`: a retaguarda livre das
+  tendas), o centro 17 tiles além, o outro exército a 48 tiles do acampamento. Se o chão do outro lado for fechado (ou cair
+  dentro do lugar — um socorro que veio por uma estrada do outro lado da vila), o eixo gira em volta do acampamento
+  (±22,5°, ±45°, ±67,5°, ±90°, `siegeField`); a 3b confere de novo ao entrar no chão e só a linha do outro lado muda
+  (`bf`). Uma reunião (`camp`) na sua vila luta **ao lado** da vila, na direção do inimigo (o centro a raio + 32 do meio
+  da vila, nunca dentro dela); terminada a batalha a reunião volta ao meio da vila.
+- **Formar antes de lutar**: a espera de 12 s para dar a linha por formada só conta enquanto ela está quase pronta (menos
+  de 35 % fora do lugar); quem ainda vem de longe continua andando sem lutar (no máximo um minuto, para os que não
+  conseguem chegar).
+- **Começo limpo**: as duas forças começam já em `deploy`, cada uma no seu ponto (a linha da 3a); quem ainda está longe
+  do seu lugar na linha anda até ele **sem lutar** (`eng 0`, arqueiros sem atirar) até a linha estar formada. Nada de
+  marcha até o campo nem briga no caminho.
+- **Tempo demais** (`WAR.battle.maxT`): perde quem tem menos força restante (`powerOf(n, lv) × n / n0`), não a força que
+  calhou de ser processada primeiro.
+- **O general**: o ânimo que os gritos dele davam (`rallyB`) se apaga aos poucos (× 0,98 por tick) e some de vez quando
+  ele cai; o outro lado ganha **+8** de moral por 20 s (`WAR.morale.foeGen` / `foeGenT`).
+- **O cerco suspenso, não desfeito**: quando os sitiantes vivos lutam uma batalha pelo cerco (`phase 'siege/…'`), a força
+  muda de forma no lugar mas guarda o plano (`F.sg.suspended`, `siegeSuspend`): as tendas, as máquinas e a oficina ficam
+  de pé (as equipes soltam as máquinas). Se vencem, voltam ao **mesmo** cerco (`siegeResume`: o mesmo acampamento, o
+  mesmo lado, a fase onde estavam — um assalto recomeça do bombardeio); se perdem, o acampamento é desmontado (o fim de
+  verdade). Voltando aos números no meio da batalha o acampamento é desmontado como num cerco que volta aos números.
+- **O lugar continua sitiado** durante essa batalha (`siegeIndex` conta o sitiante em batalha pelo cerco): não recruta,
+  aparece como "Sitiada" no mural, e um segundo socorro que chega **entra na batalha** do lado do seu reino (soma `n` e
+  `bn` ao primeiro socorro; no chão os soldados dele entram na força) — nunca vai para a guarnição enquanto o cerco está
+  de pé. Um socorro de outro reino volta para casa.
+- Testes **BF1–BF7**: BF1 um bloco de muros no meio da estrada — o centro a ≥ 8 tiles do meio, chão ≥ 0,7, cada linha a
+  17 tiles · BF2 as duas forças começam em `deploy`, ≥ 95 % dos lugares em chão andável, os meios a > 20 tiles, ninguém
+  fere o outro lado antes do avanço, cada lado só avança com a linha formada · BF3 tempo esgotado: 10 contra 30, nas duas ordens, os 10 debandam · BF4 o general
+  cai: −28 ou mais de moral num tick, `rallyB` 0, +8 do outro lado por 20 s · BF5 socorro num cerco vivo: o sitiante no
+  acampamento da 3b, o socorro a 48 ± 3 e fora do lugar, ≥ 95 % dos lugares das duas linhas em chão andável, o acampamento
+  de pé, `F.sg.suspended`; vencendo, o mesmo cerco de volta · BF6 por números: o lugar sitiado nos dois pares durante a
+  batalha, o segundo socorro entra na batalha e não na guarnição · BF7 uma batalha que a 3a deixou no meio (gancho de teste
+  `game.realms._noField`) sobre um bloco de muros: a 3b muda o campo e a 3a reescreve as duas linhas (`bf`). SM6 lê a
+  linha do sitiante (fica no acampamento do chão).
 
 ### Mira automática, golpes e paredes, caminhos (pedido do dono depois de jogar a escaramuça — vale para o jogo todo)
 

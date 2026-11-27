@@ -171,6 +171,9 @@ export async function reset(t, H, MH, G, MG) {
     if (g.mining) g.mining.mode = false;
     if (g.work) { g.work.paused = true; g.work.cancel?.(true); }
     p.hp = p.maxHp; p.energy = p.maxEnergy; p.hunger = Math.max(p.hunger ?? 100, 80);
+    // (warm and dry: a scenario that stands the players still in the cold for minutes — an evening, the mountains — left
+    //  them freezing for the next one, dying of hypothermia mid-scenario: survival.js body heat)
+    p.bodyHeat = 100; p.wetT = 0;
     p.target = null; p.autoAttack = false; p.work = null; p.action = null; p.combatT = 0;
     if (g.ctl) g.ctl.goal = null;
     delete g.input.move;

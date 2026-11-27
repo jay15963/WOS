@@ -24,7 +24,7 @@
 import { MODES, PLACES, FAMS, DEFAULTS, TOTAL, SHARE, giantsFor, sidesOf, CLASSES, BAG, NPC_KIT, LEVEL, MATCH, CAPS, END_PT } from './content/skirmish.js';
 import { WAR } from './content/soldiers.js';
 import { allPlayers, inAnyView } from './players.js';
-import { solNear, solPass, surfAt, ownerOf, stepTo, unstick } from './soldier.js';
+import { solNear, surfAt, ownerOf, stepTo, unstick } from './soldier.js';
 import { spawnWalkerAt } from './walkers.js';
 import { spawnGiantAt } from './giants.js';
 import { killMob } from './combat.js';
@@ -37,6 +37,7 @@ import { towerSpots, frontsOf, frontsSig, shareOut, frontSpots, stretchPoints, w
 import { facingFrom } from './physics.js';
 import { entOfPid } from './eco.js';
 import { npcPass } from './townnav.js';
+import { openness, fieldSite, DIRS8 } from './fieldsite.js';
 
 const r2 = (v) => Math.round(v * 100) / 100;
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
@@ -174,37 +175,8 @@ function kingdomsFor(game, s, kb = null) {
   const ka = (others.find((k) => far(k.id, kb) > 110) || others[0] || K.find((k) => k.id !== kb))?.id ?? kb;
   return [ka, kb];
 }
-// how open a box of ground is (0..1): the soldiers' ground (no rock, cliffs, deep water, trees, buildings); a tile of a
-// chunk not loaded here counts as half open
-let UNL = 0; // (the share of the last box that was not loaded here)
-function openness(game, cx, cy, ux, uy, halfL, halfW) {
-  const w = game.world, tx = -uy, ty = ux;
-  let ok = 0, n = 0, unl = 0;
-  for (let a = -halfL; a <= halfL; a += 2) for (let b = -halfW; b <= halfW; b += 2) {
-    const x = cx + ux * a + tx * b, y = cy + uy * a + ty * b, X = Math.floor(x), Y = Math.floor(y);
-    n++;
-    if (!w.inBounds(X, Y)) continue;
-    const ci = w.chunkIndex ? w.chunkIndex(X, Y) : -1;
-    if (ci >= 0 && w.isLoaded && !w.isLoaded(ci)) { ok += 0.5; unl++; continue; }
-    if (solPass(game, X, Y)) ok++;
-  }
-  UNL = n ? unl / n : 0;
-  return n ? ok / n : 0;
-}
-const DIRS8 = [[1, 0], [0.7071, 0.7071], [0, 1], [-0.7071, 0.7071], [-1, 0], [-0.7071, -0.7071], [0, -1], [0.7071, -0.7071]];
-// the field of a battle: open ground beside the start village (its land kept out of the fight), the lines' axis along it
-function fieldSite(game, s0) {
-  const R = game.towns.realm;
-  let best = null;
-  for (const [dx, dy] of DIRS8) {
-    const D = s0.r + 64, cx = s0.x + dx * D, cy = s0.y + dy * D, ux = -dy, uy = dx;
-    let sc = openness(game, cx, cy, ux, uy, 38, 12);
-    const unl = UNL;
-    for (const s of R.settlements) if (s !== s0 && hyp(s.x, s.y, cx, cy) < s.r + 50) sc -= 0.35; // (not into another place)
-    if (!best || sc > best.sc) best = { cx: r2(cx), cy: r2(cy), ux: r2(ux), uy: r2(uy), sc, unl };
-  }
-  return best;
-}
+// (how open a box of ground is, the field of a battle beside the start village: game/fieldsite.js — one copy for the
+//  skirmish and the kingdoms' battles)
 // the side an army / a wave comes from: the most open ground around the place
 function approachDir(game, s) {
   let best = null;

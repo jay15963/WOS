@@ -857,6 +857,32 @@ function releaseEngines(game, F) {
     o._drive?.clear();
   }
 }
+// a battle about the siege (a relief at the camp, an army passing it — game/warfare.js morph): the siege is suspended, not
+// ended — its camp and engines stand (the crews let go of them), its plan kept; won, the besiegers take it up again
+// where it stood (siegeResume); lost, a real end strikes the camp (siegeEnd)
+export function siegeSuspend(game, F) {
+  const G = F.sg;
+  if (!G || G.suspended) return;
+  releaseEngines(game, F);
+  G.suspended = true; G.phase0 = F.phase;
+  for (const j of G.jobs || []) { j.crew = null; j.crewI = []; if (j.climbI) j.climbI = []; }
+  G.life = null;
+}
+const RESUME = { march: 'march', camp: 'camp', build: 'build', bombard: 'bombard', assault: 'bombard' }; // (an assault starts again from the bombardment: the engines' crews pick them up)
+export function siegeResume(game, F) {
+  const G = F.sg;
+  if (!G || !G.suspended) return;
+  G.suspended = false;
+  const P = G.plan, s = game.towns.realm.settlements[G.sid];
+  const at = P ? [P.camp.x, P.camp.y] : G.at;
+  F.anchor = { x: at[0], y: at[1] };
+  const dx = (P ? P.C.x : s.x) - at[0], dy = (P ? P.C.y : s.y) - at[1], d = Math.hypot(dx, dy) || 1;
+  F.face = P ? { x: -P.A.x, y: -P.A.y } : { x: dx / d, y: dy / d }; F.fx = F.face.x; F.fy = F.face.y;
+  F.slotOf = (u) => slotOf(F, u);
+  F.rear = () => [F.anchor.x - F.face.x * 8, F.anchor.y - F.face.y * 8];
+  if (P) { F.ff = P.ff; G.ffT = -1e9; }
+  F.phase = P ? RESUME[G.phase0] || 'bombard' : 'march'; F.t = 0;
+}
 // the camp is struck and the engines left behind are dismantled (a force that ends near the players)
 export function siegeEnd(game, F) {
   const G = F.sg;

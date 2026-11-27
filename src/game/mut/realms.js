@@ -69,7 +69,7 @@ const ENG0 = () => [0, 0, 0, 0];
 export function homeArmy(game, sid, n = null) {
   const s = realmOf(game)?.settlements[sid];
   return { id: 'g' + sid, k: ownerOf(game, sid), home: sid, n: n == null ? Math.round(capOf(s) * WAR.init) : n, n0: 0, lv: 1, state: 'home', target: -1, mission: '', path: null,
-    t0: 0, d0: 0, v: 0, x: s.x, y: s.y, eng: ENG0(), foe: '', since: 0, phase: '', bp: 0, hrs: 0, dw: 0, dn: 0, bn: 0, live: 0, grp: '', gd: 0 };
+    t0: 0, d0: 0, v: 0, x: s.x, y: s.y, eng: ENG0(), foe: '', since: 0, phase: '', bp: 0, hrs: 0, dw: 0, dn: 0, bn: 0, live: 0, grp: '', gd: 0, bx: 0, by: 0 };
 }
 export function cleanArmy(game, o) {
   if (!o || typeof o !== 'object' || typeof o.id !== 'string' || !/^[ga]\w{1,12}$/.test(o.id)) return null;
@@ -89,10 +89,11 @@ export function cleanArmy(game, o) {
   a.eng = Array.isArray(o.eng) ? [0, 1, 2, 3].map((i) => Math.max(0, int(o.eng[i]))) : ENG0();
   a.foe = str(o.foe, 14); a.since = r2(o.since); a.phase = str(o.phase, 16); a.bp = r2(o.bp); a.hrs = Math.max(0, int(o.hrs)); a.dw = Math.max(0, int(o.dw)); a.dn = Math.max(0, int(o.dn)); a.bn = Math.max(0, int(o.bn));
   a.live = o.live ? 1 : 0; a.grp = str(o.grp, 14); a.gd = o.gd ? 1 : 0; // (gd: its general fell on the ground — kept through hand-overs and saves)
+  a.bx = r2(o.bx); a.by = r2(o.by); // (a battle's centre: each side deploys WAR.battle.gap / 2 from it — game/realms.js startBattle)
   return a;
 }
 export const armyRow = (a) => ({ id: a.id, k: a.k, home: a.home, n: a.n, n0: a.n0, lv: a.lv, state: a.state, target: a.target, mission: a.mission, path: a.path ? (a.path.c ? { f: a.path.f, r: a.path.r.slice(), t: a.path.t, c: a.path.c.slice() } : { f: a.path.f, r: a.path.r.slice() }) : null,
-  t0: a.t0, d0: a.d0, v: a.v, x: a.x, y: a.y, eng: a.eng.slice(), foe: a.foe, since: a.since, phase: a.phase, bp: a.bp, hrs: a.hrs, dw: a.dw, dn: a.dn, bn: a.bn, live: a.live, grp: a.grp, gd: a.gd ? 1 : 0 });
+  t0: a.t0, d0: a.d0, v: a.v, x: a.x, y: a.y, eng: a.eng.slice(), foe: a.foe, since: a.since, phase: a.phase, bp: a.bp, hrs: a.hrs, dw: a.dw, dn: a.dn, bn: a.bn, live: a.live, grp: a.grp, gd: a.gd ? 1 : 0, bx: a.bx || 0, by: a.by || 0 });
 // put an army in (keeps the derived route cache of the same path)
 function setArmy(game, a) {
   const R = realmsState(game), old = R.armies.get(a.id);
@@ -103,12 +104,14 @@ function setArmy(game, a) {
   R.armies.set(a.id, a);
   return a;
 }
-// the siege index: sid → the army besieging it (derived)
+// the siege index: sid → the army besieging it (derived) — a besieger fighting a battle about its siege (a relief at its
+// camp: phase 'siege/…') still besieges the place (its camp and engines stand: the siege is suspended, not lifted)
 export function siegeIndex(game) {
   const R = realmsState(game);
   if (R._sv === R.v && R._sieges) return R._sieges;
   const M = new Map();
   for (const a of R.armies.values()) if (a.state === 'siege' && a.target >= 0 && !M.has(a.target)) M.set(a.target, a);
+  for (const a of R.armies.values()) if (a.state === 'battle' && a.target >= 0 && (a.phase || '').startsWith('siege/') && !M.has(a.target)) M.set(a.target, a);
   R._sieges = M; R._sv = R.v;
   return M;
 }

@@ -23,9 +23,11 @@ export const WAR = {
   closeR: 2.4,         // tiles: a player this close (in reach of its blow) is fought first, even in the middle of another fight — more so the one who just hit it (soldier.js closePlayer)
   // the general's rally and the morale (0..100): losses (% of the side's men) and the general falling lower it; the
   // general shouts and raises it now and then; below rout the side breaks and runs
-  morale: { start: 100, perLoss: 1.1, outnumbered: 18, general: 30, rally: 14, rallyEvery: 9, rout: 26, routSiege: 22 },
-  // a field battle: how far apart the lines deploy, when the archers loose, when the infantry charges
-  battle: { gap: 34, volley: 24, charge: 11, lineW: 1.15, rowD: 1.25, endT: 14, maxT: 600 },
+  // (rallyDecay: × a tick — a rally's heart fades between the shouts; foeGen for foeGenT s: the enemy's general fell)
+  morale: { start: 100, perLoss: 1.1, outnumbered: 18, general: 30, rally: 14, rallyEvery: 9, rout: 26, routSiege: 22, rallyDecay: 0.98, foeGen: 8, foeGenT: 20 },
+  // a field battle: how far apart the lines deploy, when the archers loose, when the infantry charges (campOff: a battle
+  // about a siege — the besiegers' line forms this far before their camp's middle, its rear clear of the tents)
+  battle: { gap: 34, volley: 24, charge: 11, lineW: 1.15, rowD: 1.25, endT: 14, maxT: 600, campOff: 14 },
   // the siege (game/siegeAI.js): the camp out of the defenders' reach (+ pad), build time (× the building's time), the
   // trebuchet's distance to its target, how long it may last, the losses that make it give up, the capture
   siege: {
