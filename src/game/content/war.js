@@ -89,6 +89,13 @@ export const WAR = {
     repairHold: 2,       // days after a siege before the walls are mended by numbers / rebuilt
   },
   news: 60,              // news kept (the mural's lists)
+  // ---------- the commanders (docs/ref/ARMY-AI-PLAN.md C.1) ----------
+  cmd: {
+    // a live column a player attacks stops to fight (phase 'halt', v 0 — on the map too): when ≥ share of its living
+    // soldiers have a player foe; it marches on after `quiet` s with no player hit, or after `max` s at most; then no new
+    // halt for `cd` s (s of game time)
+    halt: { share: 0.25, quiet: 10, max: 40, cd: 60 },
+  },
 };
 
 export const capOf = (s) => { const c = WAR.cap[s.kind] || WAR.cap.village; return Math.round(c[0] + (s.pop || 0) * c[1]); };

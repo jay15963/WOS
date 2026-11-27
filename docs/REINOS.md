@@ -1274,9 +1274,10 @@ seção.
     `t0`, `d0`, `v` (a marcha: a posição sai do relógio — `game.realms.posOf(a)` / `routeOf(a)`), `phase`, `hrs`, `bp`,
     `dw`, `foe`, `since`. `eng` é `[trabuco, catapulta, aríete, torre]`; `report` / `dematerialize` aceitam o array ou o
     objeto `{ treb, cat, ram, tower }`.
-  - Com `live`, a marcha **continua no relógio da 3a** (um relógio só — ver "Um só relógio" no §14); `report(id, { n,
-    eng, state })` atualiza (a posição da linha nunca vem dos soldados); ao voltar (`dematerialize`), a marcha segue do
-    ponto do próprio relógio; `siege` pode trazer `{ hrs, dw, bp, phase }`.
+  - Com `live`, a marcha **continua no relógio da 3a** (um relógio só — ver "Um só relógio" no §14); `report(id, { dn,
+    dl, gd, halt, eng })` manda **diferenças** (os mortos desde o último relato — ver "Os mesmos soldados" no §14; a
+    posição e o estado da linha nunca vêm dos soldados); ao voltar (`dematerialize`), a marcha segue do ponto do próprio
+    relógio; `siege` pode trazer `{ hrs, dw, bp, phase }`.
   - Quando o anfitrião não tem `game.warfare`, `live` nunca é marcado (os números seguem mesmo com um jogador perto; o
     lugar cercado perto de um jogador toca o sino, o povo fica em casa e a guarda vai para o lado do acampamento).
   - Eventos (`game.events`, em todos os pares): `capture { sid, from, to }`, `realms { type: 'rel' | 'army' | 'capture' |
@@ -1286,11 +1287,12 @@ seção.
     soma `d` à reputação do jogador no reino `k` (op `eco.rep`, com aviso). O lado que a 3b vê (quem bateu em quem) decide.
   - Sem carência para o reino do início (tirada pelo dono em 2026-11-06): só o 1º dia do mundo é calmo, para todos os
     reinos (§13). `realm.rel` (depuração) ignora o dia calmo mas nunca a regra das terras.
-  - **Acrescentado na 3c (§15)**: `settle(id, { n, outcome: 'won' | 'lost' | 'taken' | 'lifted', x, y })` (anfitrião) — a
-    3b chama em `finishForce` e a 3a retoma os números na hora (volta para casa, segura o lugar, segue); `capture(sid, k,
-    { army, n })` — a guarnição nova sai dos vencedores (metade, até o máximo; sem exército: 30 % do máximo); um exército
-    vivo que muda de estado é entregue de novo à 3b na forma nova (rematerializado); toda marcha viva mantém o relógio
-    da 3a (antes só a **escoltada** por um alistado — `game.realms.escorted(a)` ainda diz se há escolta).
+  - **Acrescentado na 3c (§15)**: `settle(id, { outcome: 'won' | 'lost' | 'taken' | 'lifted', x, y })` (anfitrião) — a
+    3b chama em `finishForce` e a 3a retoma os números na hora (volta para casa, segura o lugar, segue — pelos mesmos
+    caminhos dos números: `endBattle`, `liftSiege`); `capture(sid, k, { army, n })` — a guarnição nova sai dos vencedores
+    (metade, até o máximo; sem exército: 30 % do máximo); um exército vivo que muda de estado continua com a mesma força
+    na 3b, que muda de forma no lugar (`game.warfare.sync`); toda marcha viva mantém o relógio da 3a (antes só a
+    **escoltada** por um alistado — `game.realms.escorted(a)` ainda diz se há escolta).
 
 ### O que 3b oferece (`game.warfare`, anfitrião; os soldados são criaturas no fluxo de entidades como o povo)
 
@@ -1868,6 +1870,51 @@ exército chegou em uma vila e não começou o cerco", "dois exércitos passaram
   na faixa 120–150 — os dois vivos juntos na batalha · HV5 um cerco vivo terminando (recuo) e um socorro que chega: nada
   de batalha, a 3b resolve o cerco, o socorro não acha cerco. WR4 escolhe dois lugares cuja estrada é a mesma nos dois
   sentidos.
+
+### Os mesmos soldados (plano dos exércitos, etapa M2 — `docs/ref/ARMY-AI-PLAN.md`)
+
+Pedido do dono: "ninguém some nem aparece na frente do jogador" — o exército que o jogador vê é sempre o mesmo, com os
+mesmos homens.
+
+- **Uma lista por exército** (`game.realms.H.ros`, só no anfitrião; `game.warfare.rosterOf` / `rosterList`): quem são os
+  soldados de cada exército da 3a — o general no índice 0 (6+ soldados), os engenheiros logo depois, os outros pelo
+  `hash` da semente do mundo, do reino e do número do exército (antes todo exército tinha a mesma semente). Quem entra
+  numa fusão ganha índices novos no fim; os antigos guardam o papel, o nome e o rosto. A força da 3b usa o id do exército
+  como `tag` (os nomes e rostos vêm dele). Depois de abrir um save (ou trocar de anfitrião) a lista é refeita da linha
+  (`n0`, `n`, `gd`): os mortos são os índices mais altos que não são o general nem engenheiros.
+- **O general morto fica morto**: `gd` na linha (save, digest) — numa nova entrega a força já vem sem general.
+- **Muda de forma no lugar** (`game.warfare.sync`, a cada passada do `liveCheck`; `maintain` e `remat` saíram): a coluna
+  que chega e cerca, que encontra outro exército, a batalha que termina e segue em marcha — é o **mesmo objeto de força**,
+  com os mesmos soldados (`stats.morphs`). Quem fugia de uma luta (debandada, recuo) e quem passa do limite da forma nova
+  (44 ↔ 56) **sai andando** para longe dos jogadores (quem já fugia para um ponto à vista é virado para longe deles) e só
+  some fora da vista (ou após 60 s). Um soldado de exército nunca some nem nasce na frente de um jogador: os novos esperam
+  até 4 s um lugar fora da vista e então entram atrás da última fila — a espera vale para cada leva de reservas
+  (`stats.droppedInView` conta um soldado vivo tirado à vista, `stats.spawnedInViewNoWait` um que entrou à vista sem
+  esperar — os dois devem ficar 0; `stats.spawnedInView` conta os que entraram à vista depois da espera).
+- **Os números vão como diferença** (`report` a cada 2 s e a cada fase: `dn` os mortos desde o último relato, `dl` os
+  índices deles, `gd`, `halt`): a 3a tira `dn` do `n` e conta como perda do reino (o cansaço da guerra); o que a 3a mudou
+  — um contingente que se juntou ao cerco, a guarnição que ficou no lugar tomado — não é apagado; a força acerta os seus
+  números (`reconcile`: reservas a mais, ou os que sobram saem andando). A linha só muda quando algo mudou. Um contingente
+  vivo que se junta a um exército vivo (no cerco ou na reunião) **entra nas fileiras dele com os mesmos soldados**
+  (`game.warfare.merge` → `absorb`: índices novos da lista do exército que guardam o papel, o nome e o rosto do
+  contingente — `H.ros.as`; `stats.merged`); só o general do contingente sai andando, e o resto chega como reservas.
+- **O veredito do chão é final**: se os jogadores se afastam enquanto a 3b joga um fim (a debandada, a vitória, o recuo, a
+  praça tomada), esse fim vai para a 3a primeiro (`dematerialize` → `finishForce` / `endBattle` → `settle`) — um cerco que
+  recuou volta para casa, nunca volta ao bombardeio. A batalha terminada passa pelo `endBattle` da 3a (o socorro que
+  quebrou um cerco guarda o lugar, a notícia "lift"); o cerco desistido por `liftSiege`. `goHome` não tira mais o `live`.
+- **Parada para lutar** (`WAR.cmd.halt`): quando ≥ 25 % dos soldados vivos de uma coluna viva têm um jogador como
+  inimigo, ela para também no mapa (`phase 'halt'`, `v 0`, o `d0` onde estava) e se vira para lutar; volta a marchar 10 s
+  depois do último golpe de um jogador, ou após 40 s no máximo, e não para de novo por 60 s. Acima de 5x ninguém está
+  vivo, então não há parada; ao voltar aos números a parada acaba.
+- Testes **HV6–HV12** (no plano: HO5–HO10): HV6 a coluna que chega e cerca é a mesma força (≥ 85 % dos soldados com o
+  mesmo nome e índice, nada tirado à vista, nenhum `war.end`) · HV7 um contingente que se junta a um cerco vivo não some no
+  relato seguinte e os soldados dele no chão passam para a força do cerco (as mesmas criaturas e nomes); 5 mortos tiram
+  exatamente 5 da linha e do reino · HV8 um cerco que recuou e é deixado pelos jogadores
+  vai para casa e nunca volta a cercar · HV9 o vencedor de uma batalha viva segue em marcha como a mesma força (≥ 80 % dos
+  soldados) · HV10 a parada (em ≤ 3 s, volta em ≤ 41 s, 60 s sem parar de novo, 10 s depois do último golpe, do mesmo
+  `d0`) · HV11 a lista: dois exércitos diferentes, crescer de 40 para 60 guarda os 40 primeiros, o general morto
+  continua morto depois do save e de uma nova entrega · HV12 um lado de batalha ainda esperando o outro (força `pending`)
+  cujo exército sumiu é esquecido, e a guerra no chão segue (o tick não quebra).
 
 ### Mira automática, golpes e paredes, caminhos (pedido do dono depois de jogar a escaramuça — vale para o jogo todo)
 

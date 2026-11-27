@@ -106,7 +106,8 @@ export const codeOf = (k, tag, role, i) => `w${k}.${tag}.${LETTER[role] || 'p'}$
 // ---------- the creature (host) ----------
 export function spawnSoldier(game, F, u, x, y) {
   const role = u.role, R = ROLES[role], A = armourOf(F.lv), sp = SPECIES.soldier;
-  const id = identity(game, F.k, F.tag, LETTER[role], u.i, A.t);
+  const tg = u.as?.tag ?? F.tag, ti = u.as?.i ?? u.i; // (u.as: a soldier of a contingent merged into this army keeps its own identity — warfare.js absorb)
+  const id = identity(game, F.k, tg, LETTER[role], ti, A.t);
   if (!id) return null;
   // the gear: by the level (§7b) — or the force's own kit (a skirmish: copper for every soldier, game/skirmish.js); the body
   // armour is worn under the tabard (protection only: the kingdom's colours read)
@@ -116,7 +117,7 @@ export function spawnSoldier(game, F, u, x, y) {
   const ids = allocMob(game);
   const m = {
     isEntity: true, isMob: true, kind: 'pawn', faction: 'army', species: 'soldier', ...ids,
-    name: id.name, level: F.lv, elite: role === 'general', temper: 'friendly', camp: codeOf(F.k, F.tag, role, u.i), role: role === 'archer' ? 'archer' : 'melee',
+    name: id.name, level: F.lv, elite: role === 'general', temper: 'friendly', camp: codeOf(F.k, tg, role, ti), role: role === 'archer' ? 'archer' : 'melee',
     x, y, r: 0.24, scale: role === 'general' ? 1.06 : 1, facing: 's', moving: false, moveT: (id.seed % 1000) / 100, action: null, flash: 0, dead: false, deadT: 0,
     hp: Math.round(st.maxHp * R.hp), dmg: st.dmg * wf * R.dmg, state: 'idle', stateT: 0, swingT: 0, stunT: 0,
     look: id.look, weapon, offhand: sh ? (K ? K.shieldLook || sh : 'shield_guard') : null, armor: { body: null, head: K ? K.head : role === 'archer' ? 'hood_leather' : role === 'eng' ? (A.t ? 'helmet_copper' : null) : A.head },

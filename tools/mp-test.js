@@ -12390,6 +12390,350 @@ def('HV5', {
   await t.checkDigest(H, G);
 });
 
+// HV — one identity (docs/ref/ARMY-AI-PLAN.md M2; the plan's HO5–HO10 — HO is the horses', HV5 M1's): the same soldiers
+// through every shape (an army's roster, the force changed in place: morph), deaths as deltas, a verdict on the ground is
+// final, a column a player attacks halts on the map too
+// the players beside the road ~60 tiles out of the village, the army (n) from the enemy place put ~140 tiles from them: HV1's
+// setup — { a0, Q, stopD, stopP }
+async function hvNear(t, H, G, MH, MG, r, n) {
+  const { s0, from, RH, g } = r;
+  const probe = RH.dbg.route(from.id, s0.id);
+  t.need(probe, 'a way from the enemy place to the village');
+  const rg = RH.routeOf({ path: probe }), dV = hvFirstWithin(H, { path: probe }, s0.x, s0.y, 55);
+  t.need(rg && dV != null, 'the road nears the village');
+  const p0 = hvAt(rg, dV), p1 = hvAt(rg, Math.min(rg.len, dV + 2)), ux = p1[0] - p0[0], uy = p1[1] - p0[1], ul = Math.hypot(ux, uy) || 1;
+  const Q = await hvStand(t, H, MH, G, MG, p0[0] - (uy / ul) * 30, p0[1] + (ux / ul) * 30);
+  RH.dbg.garrison(from.id, 400); g.net.flush();
+  const a0 = RH.dbg.launch(from.id, s0.id, n); g.net.flush();
+  t.need(a0, 'the army sets out');
+  t.defer(() => { if (H.game.warfare.forces.has(a0.id)) H.game.warfare.dematerialize(a0.id); H.game.net.emit('realm.army', { del: a0.id }); H.game.net.flush(); });
+  const dIn = hvFirstWithin(H, hvRow(H, a0.id), Q[0], Q[1], 140);
+  if (dIn != null && dIn > 1) hvClock(H, a0.id, dIn);
+  const stopD = RH.stopOf(hvRow(H, a0.id)), stopP = hvAt(RH.routeOf(hvRow(H, a0.id)), stopD);
+  return { a0, Q, stopD, stopP };
+}
+const hvSt = (H, id) => { const a = hvRow(H, id), F = H.game.warfare.forces.get(id); return a ? `${id} ${a.state}${a.live ? '*' : ''} ${a.phase || ''} v ${a.v} n${a.n} · force ${F?.kind || '-'} ${F?.phase || ''} n${F?.n ?? '-'}` : `${id} gone`; };
+// the live soldiers of a force: nid → { name, i }
+const hvFaces = (F) => new Map([...(F?.live?.values() || [])].filter((m) => !m.dead).map((m) => [m.nid, { name: m.name, i: m.soldier.i }]));
+const hvKept = (F, faces) => { let k = 0; for (const [nid, q] of faces) { const m = [...(F?.live?.values() || [])].find((e) => e.nid === nid); if (m && !m.dead && m.name === q.name && m.soldier.i === q.i) k++; } return k; };
+
+def('HV6', {
+  title: 'HV: one identity — a live column that arrives and besieges is the same force with the same soldiers (names, faces), nobody taken off in sight (plan HO5)',
+  src: 'village', timeout: 420000,
+  expected: 'HV1\'s setup (a forced war near the start, 120 soldiers from the enemy place at the start village, the players 30 tiles off the road ~60 from the village). 10 s before it reaches its stop the live column\'s soldiers are recorded (nid → name, roster index); 3 s after its force is kind siege: the same force object (its tag the army\'s id — the identities come from the army, not a new force), ≥ 85 % of the recorded soldiers still on the ground with the same name and index, no living soldier of an army taken off where a player sees it (warfare.stats.droppedInView unchanged), no war.end for it in between (no respawn: owner, "ninguém some nem aparece na frente do jogador"), and no reserve of an army stepped in where a player sees it without first waiting 4 s for a spot out of sight (warfare.stats.spawnedInViewNoWait unchanged — the in-sight ones after the wait are logged); digest equal',
+  api: 'game/warfare.js sync / morph (march → siege in place) / newForce (tag = army id, the roster) / spawnSpot (the wait, per burst), game/realms.js liveCheck (sync), H.ros',
+}, async (t) => {
+  const { H, G, MH, MG } = await pairCtx(t);
+  const r = await nearWar(t, { H, G });
+  const { s0, RH } = r;
+  t.defer(() => btHeal(H, s0.id));
+  t.defer(() => { if (RZ(H).owner(s0.id) !== s0.k) RZ(H).dbg.capture(s0.id, s0.k); H.game.net.flush(); });
+  const { a0, stopD } = await hvNear(t, H, G, MH, MG, r, 120);
+  const W = H.game.warfare, ends = [];
+  t.on(H, 'warend', (e) => { if (e.id === a0.id) ends.push(H.game.worldTime); });
+  await t.waitFor(() => hvRow(H, a0.id)?.live && W.forces.get(a0.id)?.kind === 'march', 120000, 'near the players the army goes live: a column', () => hvSt(H, a0.id));
+  // 10 s before its stop: who is in the column
+  await t.waitFor(() => { const a = hvRow(H, a0.id); return a && a.state === 'march' && a.v > 0 && (stopD - RH.distOf(a)) / a.v <= 10; }, 200000, 'the column 10 s from its stop', () => `${hvSt(H, a0.id)} · ${f2(stopD - RH.distOf(hvRow(H, a0.id) || { d0: 0, v: 0, t0: 0 }))} tiles left`);
+  const F0 = W.forces.get(a0.id), faces = hvFaces(F0), drop0 = W.stats.droppedInView, ends0 = ends.length, sv0 = W.stats.spawnedInView, nw0 = W.stats.spawnedInViewNoWait;
+  t.need(F0 && faces.size >= 10, 'its soldiers on the ground', `${faces.size}`);
+  t.log(`${faces.size} soldiers recorded (${[...faces.values()].slice(0, 3).map((q) => q.name).join(', ')}…), tag ${F0.tag}`);
+  await t.waitFor(() => W.forces.get(a0.id)?.kind === 'siege', 40000, 'it arrives: its force is the siege now', () => hvSt(H, a0.id));
+  await t.sleep(3000);
+  const F1 = W.forces.get(a0.id), kept = hvKept(F1, faces);
+  t.check(F1 === F0 && F1.tag === a0.id, 'the same force object, its tag the army\'s id (no new force)', `${F1 === F0} · tag ${F1?.tag}`);
+  t.check(kept >= Math.ceil(faces.size * 0.85), '≥ 85 % of the recorded soldiers on the ground with the same name and index', `${kept} / ${faces.size}`);
+  t.check(W.stats.droppedInView === drop0, 'no living soldier taken off in a player\'s sight (droppedInView)', `${drop0} → ${W.stats.droppedInView}`);
+  t.check(ends.length === ends0, 'no war.end for it in between (no respawn)', `${ends.length - ends0}`);
+  t.check(W.stats.spawnedInViewNoWait === nw0, 'no reserve stepped in where a player sees it without its 4 s wait (spawnedInViewNoWait)', `${nw0} → ${W.stats.spawnedInViewNoWait} · in sight after the wait ${W.stats.spawnedInView - sv0}`);
+  await t.waitFor(() => RZ(G).armies.get(a0.id)?.state === 'siege' && G.game.warfare.forces.get(a0.id)?.kind === 'siege', RT() + 3000, 'the guest has the siege force (the same id, kind siege)');
+  await t.checkDigest(H, G);
+});
+
+def('HV7', {
+  title: 'HV: deltas — a contingent merging into a live siege is not lost to the next report, its soldiers on the ground join the siege\'s force; soldiers killed on the ground come off the army one by one, and the kingdom counts them lost (plan HO6)',
+  src: 'village', timeout: 420000,
+  expected: 'A forced war near the start; 100 soldiers (cmd 0) lay siege to the start village live (the players beside the stop point); a second army of the same kingdom (30, dbg.launch) comes live as a column ~22 tiles before its stop (its soldiers recorded: nid → name), arrives at the same village and merges into the siege (3a: n += 30): ≥ 80 % of the recorded soldiers (not its general) are now on the siege\'s force with the same creature and name (warfare.js absorb — they do not walk off while new ones appear), nobody taken off in sight (droppedInView); after two reports of the siege force (deltas: dn, never a total) the row keeps the newcomers: n ≥ 130 − the soldiers fallen, and the force has them too (reserves: reconcile); 5 of its soldiers are killed: the row\'s n drops by exactly 5 on both peers and the kingdom\'s losses (H.lost: the war\'s weariness) rise by 5; digest equal',
+  api: 'game/warfare.js report (dn / dl) / reconcile / absorb (merge), game/realms.js hostReport (deltas, lost) / arrive (merge into a siege)',
+}, async (t) => {
+  const { H, G, MH, MG } = await pairCtx(t);
+  const { s0, from, kf, RH, g } = await nearWar(t, { H, G });
+  t.defer(() => btHeal(H, s0.id));
+  t.defer(() => { if (RZ(H).owner(s0.id) !== s0.k) RZ(H).dbg.capture(s0.id, s0.k); H.game.net.flush(); });
+  RH.dbg.garrison(from.id, 400); g.net.flush();
+  const a0 = RH.dbg.launch(from.id, s0.id, 100); g.net.flush();
+  t.need(a0, 'the besiegers set out');
+  let b = null;
+  t.defer(() => { for (const q of [a0, b]) { if (!q) continue; if (H.game.warfare.forces.has(q.id)) H.game.warfare.dematerialize(q.id); H.game.net.emit('realm.army', { del: q.id }); } H.game.net.flush(); });
+  const stopP = hvAt(RH.routeOf(hvRow(H, a0.id)), RH.stopOf(hvRow(H, a0.id)));
+  hvClock(H, a0.id, Math.max(0, RH.stopOf(hvRow(H, a0.id)) - 4));
+  await hvStand(t, H, MH, G, MG, stopP[0] + 12, stopP[1] + 12);
+  const W = H.game.warfare, RL = () => (W.reportLog || []).filter(([id]) => id === a0.id);
+  // (every soldier of it that falls, whatever its shape: the bodies lie on the ground for seconds)
+  const dead = new Set();
+  t.watch(() => { for (const e of H.game.entities) if (e.dead && e.soldier?.tag === a0.id) dead.add(e.nid); }, 100);
+  await t.waitFor(() => W.forces.get(a0.id)?.kind === 'siege', 60000, 'the siege on the ground (3b)', () => hvSt(H, a0.id));
+  const F = W.forces.get(a0.id);
+  const fallen = () => dead.size;
+  // the contingent: the same kingdom, the same village — it merges into the siege
+  b = RH.dbg.launch(from.id, s0.id, 30); g.net.flush();
+  t.need(b, 'the contingent sets out');
+  hvClock(H, b.id, Math.max(0, RH.stopOf(hvRow(H, b.id)) - 22));
+  // (live as a column before it arrives: its soldiers on the ground)
+  await t.waitFor(() => hvRow(H, b.id)?.live && W.forces.get(b.id)?.kind === 'march' && [...W.forces.get(b.id).live.values()].filter((m) => !m.dead && m.soldier.role !== 'general').length >= 5, 15000, 'the contingent live as a column, its soldiers on the ground', () => `${hvSt(H, b.id)}`);
+  const cFaces = new Map([...W.forces.get(b.id).live.values()].filter((m) => !m.dead && m.soldier.role !== 'general').map((m) => [m.nid, m.name]));
+  const mg0 = W.stats.merged, dropB = W.stats.droppedInView;
+  t.log(`${cFaces.size} soldiers of the contingent recorded`);
+  await t.waitFor(() => !hvRow(H, b.id) && (hvRow(H, a0.id)?.n0 | 0) >= 130, 30000, 'it arrives and merges into the siege (n0 130)', () => `${hvSt(H, a0.id)} · ${hvSt(H, b.id)}`);
+  {
+    let onM = 0;
+    for (const [nid, name] of cFaces) { const m = W.byNid.get(nid); if (m && !m.dead && m.name === name && m.soldier.f === a0.id && F.live.get(m.soldier.i) === m) onM++; }
+    const alive = [...cFaces.keys()].filter((nid) => { const m = W.byNid.get(nid); return m && !m.dead; }).length;
+    t.check(onM >= Math.ceil(alive * 0.8) && onM > 0, '≥ 80 % of the contingent\'s soldiers on the ground are on the siege\'s force now (the same creatures and names)', `${onM} / ${alive} alive of ${cFaces.size} · merged ${W.stats.merged - mg0}`);
+    t.check(!W.forces.has(b.id) || W.forces.get(b.id).leaving, 'the contingent\'s own force is ending (its general rides off)', W.forces.has(b.id) ? `leaving ${W.forces.get(b.id).leaving} · live ${W.forces.get(b.id).live?.size}` : 'gone');
+  }
+  const r0 = RL().length;
+  await t.waitFor(() => RL().length >= r0 + 2, 15000, 'two reports of the siege force after the merge');
+  const n1 = hvRow(H, a0.id).n, f1 = fallen();
+  t.check(n1 >= 130 - f1, 'the row keeps the newcomers: n ≥ 130 − the fallen (a report is a delta, not the force\'s count)', `n ${n1} · fallen ${f1}`);
+  t.check(W.stats.droppedInView === dropB, 'nobody taken off in a player\'s sight over the merge (droppedInView)', `${dropB} → ${W.stats.droppedInView}`);
+  await t.waitFor(() => F.n + Math.max(0, F.dead - F.repDead) === hvRow(H, a0.id).n, 4000, 'the force has them too (reserves)', () => `force ${F.n} · row ${hvRow(H, a0.id).n}`);
+  // five of its soldiers killed
+  await t.waitFor(() => [...F.live.values()].filter((m) => !m.dead && m.soldier.role !== 'general').length >= 5, 15000, 'five of its soldiers on the ground');
+  await t.sleep(2500); // (the reports of the merge settled)
+  const nA = hvRow(H, a0.id).n, lost0 = RH.H.lost.get(kf) || 0, d0 = F.dead;
+  for (const m of [...F.live.values()].filter((q) => !q.dead && q.soldier.role !== 'general').slice(0, 5)) MH.combat.killMob(H.game, m, null);
+  await t.waitFor(() => hvRow(H, a0.id).n <= nA - 5, 6000, 'the row counts them (report)', () => `${nA} → ${hvRow(H, a0.id).n}`);
+  await t.sleep(2500);
+  const died = F.dead - d0;
+  t.check(died === 5 && hvRow(H, a0.id).n === nA - 5, 'the row\'s n drops by exactly 5', `${nA} → ${hvRow(H, a0.id).n} · fallen on the ground meanwhile ${died}`);
+  t.check((RH.H.lost.get(kf) || 0) - lost0 === 5, 'the kingdom counts them lost (H.lost +5: the war\'s weariness)', `${lost0} → ${RH.H.lost.get(kf) || 0}`);
+  await t.waitFor(() => RZ(G).armies.get(a0.id)?.n === hvRow(H, a0.id).n, RT() + 2000, 'the same n on the guest');
+  await t.checkDigest(H, G);
+});
+
+def('HV8', {
+  title: 'HV: a verdict on the ground is final — a live siege that broke (its retreat) and is left by the players goes home; the numbers never take the siege up again (plan HO7)',
+  src: 'village', timeout: 420000,
+  expected: 'A forced war near the start; an army of 12 lays siege to the start village live (the players beside its camp, faster sieges: btFast); once the siege is on (build / bombard / assault) 8 of its 12 fall (the test kills them): past WAR.siege.lossRetreat the force retreats (3b\'s verdict). The players teleport 300 tiles away at once: within 10 s the row is retreat (home with the rest, the news "lift") or gone; over 60 s it is never in state siege again (the hand-back settles the retreat first — PHASE3A no longer maps a retreat to bombard); digest equal',
+  api: 'game/warfare.js dematerialize (a finishing force settles first) / finishForce, game/realms.js handBack / hostSettle (liftSiege)',
+}, async (t) => {
+  const { H, G, MH, MG } = await pairCtx(t);
+  const { s0, from, RH, g } = await nearWar(t, { H, G });
+  t.defer(() => btHeal(H, s0.id));
+  t.defer(() => { if (RZ(H).owner(s0.id) !== s0.k) RZ(H).dbg.capture(s0.id, s0.k); H.game.net.flush(); });
+  await btFast(t, H);
+  RH.dbg.garrison(from.id, 400); g.net.flush();
+  const a0 = RH.dbg.launch(from.id, s0.id, 12); g.net.flush();
+  t.need(a0, 'the besiegers set out');
+  t.defer(() => { if (H.game.warfare.forces.has(a0.id)) H.game.warfare.dematerialize(a0.id); H.game.net.emit('realm.army', { del: a0.id }); H.game.net.flush(); });
+  const stopP = hvAt(RH.routeOf(hvRow(H, a0.id)), RH.stopOf(hvRow(H, a0.id)));
+  hvClock(H, a0.id, Math.max(0, RH.stopOf(hvRow(H, a0.id)) - 4));
+  await hvStand(t, H, MH, G, MG, stopP[0] + 12, stopP[1] + 12);
+  const W = H.game.warfare;
+  await t.waitFor(() => W.forces.get(a0.id)?.kind === 'siege', 60000, 'the siege on the ground (3b)', () => hvSt(H, a0.id));
+  const F = W.forces.get(a0.id);
+  await t.waitFor(() => W.debug(a0.id)?.siege?.planned, 40000, 'the siege is planned', () => hvSt(H, a0.id));
+  { const c = W.debug(a0.id).siege.camp; await hvStand(t, H, MH, G, MG, c[0] - 4, c[1] - 3); }
+  await t.waitFor(() => ['build', 'bombard', 'assault'].includes(W.forces.get(a0.id)?.phase), 120000, 'the siege is on (build / bombard)', () => hvSt(H, a0.id));
+  for (let k = 0; k < 8; k++) {
+    const m = [...F.live.values()].find((q) => !q.dead && q.soldier.role !== 'general');
+    if (!m) break;
+    MH.combat.killMob(H.game, m, null);
+    await t.sleep(150);
+  }
+  await t.waitFor(() => F.phase === 'retreat' || W.forces.get(a0.id) !== F, 15000, 'past its losses the force retreats (3b\'s verdict)', () => `${hvSt(H, a0.id)} dead ${F.dead}/${F.n0}`);
+  // the players leave at once: the numbers take it back — the retreat stands
+  let back = null;
+  const w = t.watch(() => { const a = hvRow(H, a0.id); if (a?.state === 'siege' && !a.live) back = back || hvSt(H, a0.id); }, 100);
+  { const p = [stopP[0], stopP[1] + 300]; A.teleport(H, p[0], p[1]); A.teleport(G, p[0] + 1.5, p[1]); }
+  const tA = performance.now();
+  await t.waitFor(() => { const a = hvRow(H, a0.id); return !a || (a.state === 'retreat' && !a.live); }, 10000, 'within 10 s the row is going home (retreat) or gone', () => hvSt(H, a0.id));
+  t.note(`${f2((performance.now() - tA) / 1000)} s: ${hvSt(H, a0.id)}`);
+  await t.sleep(60000);
+  w.stop();
+  t.check(!back, 'over 60 s it is never besieging again (a verdict on the ground is final)', back || 'never');
+  t.check(!['siege', 'battle'].includes(hvRow(H, a0.id)?.state), 'home / gone', hvSt(H, a0.id));
+  await t.checkDigest(H, G);
+});
+
+def('HV9', {
+  title: 'HV: a battle that ends live — the winners march on as the same force with the same soldiers, nobody taken off in sight (plan HO8)',
+  src: 'village', timeout: 560000,
+  expected: 'HV2\'s setup (two places of the two kingdoms joined by the same road both ways, 60 against 40, the players 40 tiles off the road\'s middle): the battle is played on the ground. When one side wins (force phase won) its living soldiers are recorded; within 15 s of that the winner\'s force is the same object with kind march (its army marching on: 3a\'s endBattle through settle), ≥ 80 % of the recorded soldiers on it, and no living soldier of an army taken off in a player\'s sight (droppedInView unchanged) over the 65 s after the morph — both sides: the routers the loser\'s morph sends away walk out of sight, none is taken off by the 60 s limit where a player sees it; the loser goes home as a column (kind march, retreat) or is gone; no reserve stepped in where a player sees it without its 4 s wait (spawnedInViewNoWait); digest equal',
+  api: 'game/warfare.js endBattle → finishForce → settle → sync (morph battle → march), game/realms.js hostSettle (endBattle)',
+}, async (t) => {
+  const { H, G, MH, MG } = await pairCtx(t);
+  const { s0, kf, K0, RH, g } = await nearWar(t, { H, G });
+  const S = realmOf(H).settlements, byD = (k) => S.filter((q) => RH.owner(q.id) === k).map((q) => [hvD(H, q.x, q.y, s0.x, s0.y), q]).sort((p, q) => p[0] - q[0]).slice(0, 30).map(([, q]) => q);
+  let P0 = null, P1 = null, probe = null;
+  for (const p of byD(kf)) {
+    for (const q of byD(K0)) { if (hvD(H, p.x, p.y, q.x, q.y) > 900) continue; const wy = sameWay(H, p, q), L = wy ? RH.routeOf({ path: wy }).len : 0; if (L >= 110 && L <= 900) { P0 = p; P1 = q; probe = wy; break; } }
+    if (P0) break;
+  }
+  t.need(probe, 'two places of the two kingdoms near the start joined by the same road both ways');
+  RH.dbg.garrison(P0.id, 400); RH.dbg.garrison(P1.id, 400); g.net.flush();
+  const rg = RH.routeOf({ path: probe }), M = hvAt(rg, rg.len / 2), M1 = hvAt(rg, rg.len / 2 + 2), ux = M1[0] - M[0], uy = M1[1] - M[1], ul = Math.hypot(ux, uy) || 1;
+  await hvStand(t, H, MH, G, MG, M[0] - (uy / ul) * 40, M[1] + (ux / ul) * 40);
+  const a = RH.dbg.launch(P0.id, P1.id, 60), b = RH.dbg.launch(P1.id, P0.id, 40);
+  g.net.flush();
+  t.need(a && b, 'both armies set out');
+  t.defer(() => { for (const q of [a, b]) { if (H.game.warfare.forces.has(q.id)) H.game.warfare.dematerialize(q.id); H.game.net.emit('realm.army', { del: q.id }); } H.game.net.flush(); });
+  hvClock(H, a.id, Math.max(0, rg.len / 2 - 45));
+  hvClock(H, b.id, Math.max(0, RH.routeOf(hvRow(H, b.id)).len / 2 - 45));
+  const W = H.game.warfare;
+  await t.waitFor(() => [a, b].every((q) => W.forces.get(q.id)?.kind === 'battle'), 90000, 'the battle on the ground (both forces kind battle)', () => `${hvSt(H, a.id)} | ${hvSt(H, b.id)}`);
+  await t.waitFor(() => [a, b].some((q) => W.forces.get(q.id)?.phase === 'won'), 300000, 'one side wins (force phase won)', () => `${hvSt(H, a.id)} | ${hvSt(H, b.id)}`);
+  const win = [a, b].find((q) => W.forces.get(q.id)?.phase === 'won'), lose = win === a ? b : a;
+  const FW = W.forces.get(win.id), faces = hvFaces(FW), drop0 = W.stats.droppedInView, tW = H.game.worldTime, nw0 = W.stats.spawnedInViewNoWait;
+  t.log(`${win.id} wins with ${faces.size} soldiers on the ground`);
+  await t.waitFor(() => W.forces.get(win.id)?.kind === 'march', 16000 + RT(), 'within 15 s of its win the winner is a column (kind march)', () => `${hvSt(H, win.id)} | ${hvSt(H, lose.id)}`);
+  const dt = H.game.worldTime - tW, F1 = W.forces.get(win.id), kept = hvKept(F1, faces);
+  t.check(F1 === FW && dt <= 15.5, 'the same force object, marching on within 15 s', `${F1 === FW} · ${f2(dt)} s`);
+  t.check(kept >= Math.ceil(faces.size * 0.8), '≥ 80 % of its soldiers on it (the same names and indices)', `${kept} / ${faces.size}`);
+  t.check(['march', 'camp', 'retreat', 'siege'].includes(hvRow(H, win.id)?.state), 'its army back to what it was doing (3a: endBattle)', hvSt(H, win.id));
+  await t.sleep(3000);
+  t.check(!hvRow(H, lose.id) || (hvRow(H, lose.id).state === 'retreat' && (!W.forces.get(lose.id) || W.forces.get(lose.id).kind === 'march')), 'the loser goes home as a column (or is gone)', hvSt(H, lose.id));
+  // (the ones walking away — the routers of both sides, over a cap — leave within the retire limit of 60 s: watched past it)
+  const away = () => [a, b].reduce((s, q) => s + (W.forces.get(q.id)?.away?.size || 0), 0);
+  t.log(`walking away after the morph: ${away()}`);
+  await t.sleep(62000);
+  t.check(W.stats.droppedInView === drop0, 'nobody taken off in a player\'s sight over the 65 s after the morph (droppedInView, both sides)', `${drop0} → ${W.stats.droppedInView} · still walking away ${away()}`);
+  t.check(W.stats.spawnedInViewNoWait === nw0, 'no reserve stepped in where a player sees it without its 4 s wait (spawnedInViewNoWait)', `${nw0} → ${W.stats.spawnedInViewNoWait} · in sight after the wait ${W.stats.spawnedInView}`);
+  await t.checkDigest(H, G);
+});
+
+def('HV10', {
+  title: 'HV: halt — a live column a player attacks stops on the map too (phase halt, v 0) and turns to fight; it marches on after 40 s at most, not again for 60 s, and 10 s after the last blow (plan HO9)',
+  src: 'village', timeout: 480000,
+  expected: 'A forced war near the start; an army of 60 on a way ≥ 190 tiles long; the players walk beside it (teleported along). The host attacks the column (3 killed, then its soldiers hit every second — warfare.onHurt with the host as the source): within 3 s its row has phase halt and v 0 on both peers (3b reports halt: 1 when ≥ 25 % of its living soldiers have a player for a foe); attacked without a break it marches on at ≤ 41 s (WAR.cmd.halt.max) and does not halt again for 60 s (the cooldown); after that it halts again, the host stops: it marches on ≤ 11 s after the last blow (halt.quiet 10 s), its d0 within 1 tile of the halt\'s (it went on from where it stood); digest equal',
+  api: 'game/warfare.js marchTick / haltCheck / onHurt (hitT) / report (halt), game/realms.js hostReport (haltOn / haltOff), WAR.cmd.halt',
+}, async (t) => {
+  const { H, G, MH, MG } = await pairCtx(t);
+  const { s0, from, kf, K0, RH, g } = await nearWar(t, { H, G });
+  A.keepAlive(t, H); A.keepAlive(t, G);
+  const S = realmOf(H).settlements, wayLen = (p, T) => { const r = RH.dbg.route(p.id, T.id); return r ? RH.routeOf({ path: r }).len - T.r - 14 : 0; };
+  const byD = (k, o) => S.filter((q) => RH.owner(q.id) === k).map((q) => [hvD(H, q.x, q.y, o.x, o.y), q]).sort((p, q) => p[0] - q[0]).slice(0, 10).map(([, q]) => q);
+  let src = from, dst = s0;
+  for (const [p, T] of [...byD(kf, s0).map((q) => [q, s0]), ...byD(K0, from).map((q) => [q, from])]) { const L = wayLen(p, T); if (L >= 190 && L < 900) { src = p; dst = T; break; } }
+  RH.dbg.garrison(src.id, 400); g.net.flush();
+  const a0 = RH.dbg.launch(src.id, dst.id, 60); g.net.flush();
+  t.need(a0, 'the army sets out');
+  t.defer(() => { if (H.game.warfare.forces.has(a0.id)) H.game.warfare.dematerialize(a0.id); H.game.net.emit('realm.army', { del: a0.id }); H.game.net.flush(); });
+  const rg = RH.routeOf(hvRow(H, a0.id)), stopD = RH.stopOf(hvRow(H, a0.id));
+  t.need(stopD > 150, 'a road long enough', `${f2(stopD)} tiles to the stop`);
+  const side = (d) => { const p = hvAt(rg, d), q = hvAt(rg, Math.min(rg.len, d + 2)), ux = q[0] - p[0], uy = q[1] - p[1], ul = Math.hypot(ux, uy) || 1; return [p[0] - (uy / ul) * 7, p[1] + (ux / ul) * 7]; };
+  { const [x, y] = side(RH.distOf(hvRow(H, a0.id)) + 4); await hvStand(t, H, MH, G, MG, x, y); }
+  const W = H.game.warfare;
+  await t.waitFor(() => hvRow(H, a0.id)?.live && W.forces.get(a0.id)?.kind === 'march' && [...W.forces.get(a0.id).live.values()].filter((m) => !m.dead).length >= 20, 30000, 'beside it: live, a column on the ground', () => hvSt(H, a0.id));
+  // the players keep beside it; the host's blows
+  let hitting = true, lastHit = 0;
+  const F = W.forces.get(a0.id);
+  const hit = () => {
+    const L = [...F.live.values()].filter((m) => !m.dead && m.soldier.role !== 'general');
+    for (const m of L.slice(0, Math.max(12, Math.ceil(L.length * 0.45)))) W.onHurt(m, H.game.player);
+    lastHit = H.game.worldTime;
+  };
+  const follow = setInterval(() => { const a = hvRow(H, a0.id); if (!a) return; const [x, y] = side(RH.distOf(a) + 3); A.teleport(G, x + 1.5, y); A.teleport(H, x, y); }, 2000);
+  t.defer(() => clearInterval(follow));
+  const beat = setInterval(() => { if (hitting && W.forces.get(a0.id) === F) hit(); }, 1000);
+  t.defer(() => clearInterval(beat));
+  const halted = (f) => { const a = RZ(f).armies.get(a0.id); return !!a && a.phase === 'halt' && a.v === 0; };
+  for (const m of [...F.live.values()].filter((q) => !q.dead && q.soldier.role !== 'general').slice(0, 3)) MH.combat.killMob(H.game, m, null);
+  hit();
+  const tA = H.game.worldTime;
+  await t.waitFor(() => halted(H) && halted(G), 3000 + RT(), 'within 3 s its row halts on both peers (phase halt, v 0)', () => hvSt(H, a0.id));
+  const tH = H.game.worldTime;
+  t.note(`halted ${f2(tH - tA)} s after the attack (${hvRow(H, a0.id).d0} along its road)`);
+  // attacked without a break: it marches on at 40 s at most
+  await t.waitFor(() => !halted(H), 50000, 'attacked without a break it marches on (halt.max)', () => hvSt(H, a0.id));
+  const tR = H.game.worldTime;
+  t.check(tR - tH <= 41, 'it marches on at ≤ 41 s', `${f2(tR - tH)} s`);
+  t.check(hvRow(H, a0.id).v > 0, 'marching (v > 0)', hvSt(H, a0.id));
+  let again = null;
+  const w = t.watch(() => { if (halted(H) && H.game.worldTime - tR < 59) again = again || `${f2(H.game.worldTime - tR)} s after`; }, 100);
+  await t.waitFor(() => H.game.worldTime - tR >= 59, 70000, 'still attacked, 60 s go by');
+  w.stop();
+  t.check(!again, 'no new halt for 60 s (the cooldown)', again || 'none');
+  // after the cooldown it halts again; the host stops: it marches on ~10 s after the last blow, from where it stood
+  await t.waitFor(() => halted(H), 15000, 'after the cooldown it halts again', () => hvSt(H, a0.id));
+  const d0h = hvRow(H, a0.id).d0;
+  await t.sleep(2000);
+  hitting = false;
+  const tL = lastHit;
+  await t.waitFor(() => !halted(H), 20000, 'the host stops: it marches on', () => hvSt(H, a0.id));
+  const tR2 = H.game.worldTime, a2 = hvRow(H, a0.id);
+  t.check(tR2 - tL <= 11, 'it marches on ≤ 11 s after the last blow (halt.quiet)', `${f2(tR2 - tL)} s`);
+  t.check(Math.abs(a2.d0 - d0h) <= 1, 'from where it stood (d0 within 1 tile of the halt\'s)', `${d0h} → ${a2.d0}`);
+  await t.waitFor(() => !halted(G) && RZ(G).armies.get(a0.id)?.v > 0, RT() + 2000, 'the guest sees it marching');
+  clearInterval(beat); clearInterval(follow);
+  await t.checkDigest(H, G);
+});
+
+def('HV11', {
+  title: 'HV: an army\'s roster — two armies of one kingdom are different soldiers; a roster that grows keeps the old ones; a general who fell stays dead through a save and a new hand-over (plan HO10)',
+  src: 'village', timeout: 300000,
+  expected: 'Rosters (game.warfare.rosterList: [role, name] by index — the seed is the world\'s, the kingdom\'s and the army\'s id: not one seed for every army): two armies of one kingdom (40 each, ids apart) have different lists; a roster grown from 40 to 60 keeps the roles and names of indices 0..39 (prefix-stable: new soldiers are appended). A live column of 40: its general killed → the row\'s gd is 1 on both peers (3b\'s report); the save carries gd 1 (and its row loads with it); its roster forgotten as after a load (H.ros) and its force handed over again: the new force has no general (index 0 dead) and no general on the ground; digest equal',
+  api: 'game/warfare.js rosterOf / rosterList / newForce, game/mut/realms.js gd (armyRow / cleanArmy), game/realms.js hostReport (gd)',
+}, async (t) => {
+  const { H, G, MH, MG } = await pairCtx(t);
+  const r = await nearWar(t, { H, G });
+  const { kf, RH, g } = r, W = H.game.warfare;
+  const ids = ['a99005', 'a99006', 'a99007'];
+  t.defer(() => { for (const id of ids) RZ(H).H.ros.delete(id); });
+  const L5 = W.rosterList({ id: ids[0], k: kf, n: 40, n0: 40 }), L6 = W.rosterList({ id: ids[1], k: kf, n: 40, n0: 40 });
+  const key = (L) => L.map((q) => q[0] + ':' + q[1]).join('|');
+  t.check(L5.length === 40 && L6.length === 40 && key(L5) !== key(L6), 'two armies of one kingdom: different soldiers (roles, names)', `${L5.slice(0, 4).map((q) => q.join(' ')).join(', ')} · ${L6.slice(0, 4).map((q) => q.join(' ')).join(', ')}`);
+  t.check(L5[0][0] === 'general' && L5.filter((q) => q[0] === 'archer').length >= 4, 'a general first, archers among them', L5.map((q) => q[0][0]).join(''));
+  const G40 = W.rosterList({ id: ids[2], k: kf, n: 40, n0: 40 }), G60 = W.rosterList({ id: ids[2], k: kf, n: 60, n0: 40 });
+  t.check(G60.length >= 60 && key(G60.slice(0, 40)) === key(G40), 'grown from 40 to 60: indices 0..39 keep their roles and names', `${G60.length} · ${G60.slice(40, 44).map((q) => q.join(' ')).join(', ')}`);
+  // a live column: its general falls
+  const { a0 } = await hvNear(t, H, G, MH, MG, r, 40);
+  await t.waitFor(() => hvRow(H, a0.id)?.live && [...(W.forces.get(a0.id)?.live?.values() || [])].some((m) => !m.dead && m.soldier.role === 'general'), 150000, 'live: a column with its general on the ground', () => hvSt(H, a0.id));
+  const gen = [...W.forces.get(a0.id).live.values()].find((m) => !m.dead && m.soldier.role === 'general');
+  t.check(gen.soldier.i === 0, 'the general is index 0 of the roster', gen.soldier.i);
+  MH.combat.killMob(H.game, gen, null);
+  await t.waitFor(() => hvRow(H, a0.id)?.gd === 1 && RZ(G).armies.get(a0.id)?.gd === 1, 8000 + RT(), 'its row says the general fell (gd 1, both peers)', () => hvSt(H, a0.id));
+  const data = JSON.parse(JSON.stringify(MH.save.buildSaveData(H.game))), row = data.world?.realms?.armies?.find((q) => q.id === a0.id);
+  const MR = await fimp(H, 'game/mut/realms.js');
+  t.check(row?.gd === 1 && MR.cleanArmy(H.game, row)?.gd === 1, 'the save carries gd 1 and its row loads with it', JSON.stringify(row ? { id: row.id, n: row.n, gd: row.gd } : null));
+  // as after a load: no roster any more, the force handed over again
+  W.dematerialize(a0.id); RH.H.ros.delete(a0.id);
+  await t.waitFor(() => (W.forces.get(a0.id)?.live?.size || 0) >= 8, 20000, 'handed over again: a new force on the ground', () => hvSt(H, a0.id));
+  const F = W.forces.get(a0.id);
+  t.check(F.units[0]?.dead && F.genDead && ![...F.live.values()].some((m) => m.soldier.role === 'general'), 'it has no general (index 0 dead, none on the ground)', `unit 0 ${JSON.stringify(F.units[0])} · genDead ${F.genDead}`);
+  await t.checkDigest(H, G);
+});
+
+def('HV12', {
+  title: 'HV: a battle side still waiting for its other side (a pending force) whose army is gone is forgotten — the war on the ground ticks on',
+  src: 'village', timeout: 200000,
+  expected: 'A forced war near the start; an army of 20 sets out far from the players and a battle side waiting for its other side is put for it (warfare.js materialize\'s pending force: no soldiers, no units); a debug battle of 30 against 30 beside the players after it (in the forces\' order). The army\'s row is deleted (as when the other side\'s settle wipes a loser): within 3 s its pending force is gone (realms.js liveCheck → warfare.leave: nothing on the ground to walk away), and the battle beside the players keeps ticking (its force\'s clock T advances — a pending force that threw in the tick would stop every force after it); digest equal',
+  api: 'game/warfare.js leave (a pending force) / the host tick (F.away), game/realms.js liveCheck (leave)',
+}, async (t) => {
+  const { H, G } = await pairCtx(t);
+  const { s0, from, kf, K0, RH, g } = await nearWar(t, { H, G });
+  const W = H.game.warfare;
+  RH.dbg.garrison(from.id, 400); g.net.flush();
+  const a0 = RH.dbg.launch(from.id, s0.id, 20); g.net.flush();
+  t.need(a0, 'the army sets out');
+  let FA = null, FB = null;
+  t.defer(() => { for (const F of [FA, FB]) if (F && W.forces.has(F.id)) W.dematerialize(F.id); if (W.forces.get(a0.id)?.kind === 'pending') W.forces.delete(a0.id); if (RZ(H).armies.has(a0.id)) H.game.net.emit('realm.army', { del: a0.id }); H.game.net.flush(); });
+  const row = hvRow(H, a0.id);
+  t.need(row && !row.live && !W.forces.has(a0.id), 'far from the players: by numbers', hvSt(H, a0.id));
+  W.forces.set(a0.id, { id: a0.id, kind: 'pending', spec: {}, x: row.x, y: row.y, k: row.k, phase: 'march', live: null, units: null, n: row.n, foes: [], army: row, t0: H.game.worldTime });
+  const p = H.game.player;
+  [FA, FB] = W.startBattle({ k: kf, n: 30, at: [p.x - 14, p.y + 6] }, { k: K0, n: 30, at: [p.x + 14, p.y + 6] }) || [];
+  t.need(FA && FB, 'a debug battle beside the players');
+  await t.sleep(1500);
+  const T0 = FA.T;
+  H.game.net.emit('realm.army', { del: a0.id }); H.game.net.flush();
+  await t.waitFor(() => !W.forces.has(a0.id), 3000, 'its pending force is gone', () => `${W.forces.get(a0.id)?.kind || '-'} leaving ${W.forces.get(a0.id)?.leaving}`);
+  await t.sleep(2500);
+  t.check(!W.forces.has(a0.id), 'the pending force stays gone (not left half-ended)', W.forces.get(a0.id)?.kind || 'gone');
+  t.check(W.forces.get(FA.id) === FA && FA.T > T0 + 2, 'the battle beside the players keeps ticking (its clock advances)', `T ${f2(T0)} → ${f2(FA.T)}`);
+  await t.checkDigest(H, G);
+});
+
 // =====================================================================================================
 // the plants of a field on a frame (its tiles: game/fields.js inField)
 const jbPlants = (f, M, fld) => f.game.world.query((fld.x0 + fld.x1) / 2, (fld.y0 + fld.y1) / 2, Math.hypot(fld.x1 - fld.x0, fld.y1 - fld.y0) / 2 + 1, (o) => o.type === fld.crop && !o.gone && M.fields.inField(fld, o));
