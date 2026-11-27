@@ -9371,6 +9371,16 @@ function frontOf(f, k, e, kind = null) {
   return mine.sort((a, b) => d(a) - d(b) || a.id - b.id);
 }
 const hexC = (c) => c.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('');
+// place p's way to q (its kingdom's, as dbg.launch takes it) by road on the very roads of q's way to p, walked the other
+// way: two armies sent at each other's places meet on it. Each kingdom routes round the other's places (realms.js passFor),
+// so the two ways often differ (one by road through its own places, the other across country) and never come near; null
+// then, else p's way
+function sameWay(f, p, q) {
+  const RH = RZ(f), a = RH.dbg.route(p.id, q.id), b = RH.dbg.route(q.id, p.id);
+  if (!a?.road || !b?.road || !a.r.length || a.r.length !== b.r.length) return null;
+  for (let i = 0; i < a.r.length; i += 2) { const j = a.r.length - 2 - i; if (a.r[i] !== b.r[j] || !a.r[i + 1] === !b.r[j + 1]) return null; }
+  return a;
+}
 
 def('WR1', {
   title: 'WR: the same diplomacy on both peers; never a war across the sea; no grace for the start kingdom (only the world\'s calm first day)',
@@ -9537,16 +9547,21 @@ def('WR3', {
 def('WR4', {
   title: 'WR: a field battle by numbers — two armies of kingdoms at war meet on the road, fight in rounds, the loser retreats',
   src: 'village', timeout: 120000,
-  expected: 'A Valadestra army and a Rabelonia army march toward each other on the same roads; when they meet (≤ 10 tiles) both are in battle on both peers (the same foe, frozen at the meeting point), the news "Batalha entre os exércitos …"; rounds every 8 s of game time cost both sides soldiers (more to the weaker); when one breaks (below 45 % of what it had) it retreats home (or is wiped out) and the winner goes on — "O exército do Reino de X venceu …"; the losses are the same on both peers; digest equal',
+  expected: 'A Valadestra army and a Rabelonia army march toward each other on the same roads (a pair of places whose two ways — each kingdom routing round the places of the other — are the same road both ways); when they meet (≤ 10 tiles) both are in battle on both peers (the same foe, frozen at the meeting point), the news "Batalha entre os exércitos …"; rounds every 8 s of game time cost both sides soldiers (more to the weaker); when one breaks (below 45 % of what it had) it retreats home (or is wiped out) and the winner goes on — "O exército do Reino de X venceu …"; the losses are the same on both peers; digest equal',
   api: 'game/realms.js simStep (meetings) / startBattle / battleRound / endBattle / goHome, content/war.js WAR.battle',
 }, async (t) => {
   const { H, G, MH, MG } = await pairCtx(t);
   const RH = RZ(H), RG = RZ(G), R = realmOf(H);
   await wrQuiet(t, H, G);
   H.game.net.emit('realm.rel', { a: VAL, b: RAB, rel: 'war', by: VAL, why: 'debug' }); H.game.net.flush();
-  const A = frontOf(H, VAL, RAB, 'castle')[0];
-  const B = frontOf(H, RAB, VAL).find((s) => s.kind !== 'village' && RH.dbg.route(A.id, s.id)?.road) || frontOf(H, RAB, VAL).find((s) => RH.dbg.route(A.id, s.id)?.road);
-  t.need(A && B, 'two enemy places joined by road');
+  // (two places whose ways to each other are the same road: a castle first, a place not a village on the other side first)
+  const byKind = (L, first) => [...L.filter(first), ...L.filter((s) => !first(s))];
+  let A = null, B = null;
+  for (const p of byKind(frontOf(H, VAL, RAB).slice(0, 10), (s) => s.kind === 'castle')) {
+    B = byKind(frontOf(H, RAB, VAL).slice(0, 10), (s) => s.kind !== 'village').find((q) => sameWay(H, p, q)) || null;
+    if (B) { A = p; break; }
+  }
+  t.need(A && B, 'two enemy places joined by the same road both ways');
   H.game.net.emit('realm.army', { gar: [[A.id, 150], [B.id, 150]] }); H.game.net.flush();
   const n0 = RH.news.length;
   const a = RH.dbg.launch(A.id, B.id, 90), b = RH.dbg.launch(B.id, A.id, 40);
@@ -10482,7 +10497,7 @@ async function btFar(t, H, MH, G, MG, x, y) {
 def('BT9', {
   title: 'BT: the hand-off with 3a — an army of the numbers marching near the players becomes live soldiers on its road; walking away hands it back with its losses kept',
   src: 'village', timeout: 240000,
-  expected: '3a (game.realms) at war; one of its armies launched along its route (dbg.launch). The players go to it: within WAR.live tiles 3a marks it live and calls game.warfare.materialize — a column of soldiers on both peers (kind march, its road ahead from 3a\'s route), the army frozen in the numbers (live on both). Six soldiers fall (killed by the test): the force and 3a\'s army count the losses (report). The players walk away (> WAR.liveOut): 3a calls dematerialize — the soldiers go, the army is numbers again (live 0), with the losses kept, marching on; digest equal',
+  expected: '3a (game.realms) at war; one of its armies launched along its route (dbg.launch). The players go to it: within WAR.live tiles 3a marks it live and calls game.warfare.materialize — a column of soldiers on both peers (kind march, its road ahead from 3a\'s route), the army keeps marching on 3a\'s clock (live on both; the column follows it). Six soldiers fall (killed by the test): the force and 3a\'s army count the losses (report). The players walk away (> WAR.liveOut): 3a calls dematerialize — the soldiers go, the army is numbers again (live 0), with the losses kept, marching on; digest equal',
   api: 'game/realms.js liveCheck / hostReport, game/warfare.js materialize / dematerialize / routeAhead / report',
 }, async (t) => {
   const { H, G, MH, MG } = await pairCtx(t);
@@ -11951,7 +11966,7 @@ async function smWar(t, P) {
   for (const [d, s] of near.slice(0, 10)) if (!from && d > 160 && RH.dbg.route(s.id, s0.id)) { from = s; break; }
   t.need(from, 'a place with a way to the start village');
   const k = (R.kingdoms[K0].neighbours || []).find((q) => RH.alive(q)) ?? R.kingdoms.find((q) => q.id !== K0 && q.comp === R.kingdoms[K0].comp && RH.alive(q.id))?.id; // (one land mass: else no war)
-  if (RH.owner(from.id) === K0) { RH.dbg.capture(from.id, k); g.net.flush(); }
+  if (RH.owner(from.id) === K0) { RH.dbg.capture(from.id, k); g.net.flush(); t.defer(() => { if (RZ(H).owner(from.id) !== K0) { RZ(H).dbg.capture(from.id, K0); H.game.net.flush(); } }); } // (given back at the end)
   const kf = RH.owner(from.id);
   RH.dbg.war(kf, K0); g.net.flush();
   await t.waitFor(() => RZ(G).owner(from.id) === kf && RZ(G).atWar(kf, K0) && RH.atWar(kf, K0), 3000 + RT(), 'at war on both peers', () => `${kf} × ${K0}: ${RH.rel(kf, K0)}`);
@@ -12034,6 +12049,345 @@ def('SM6', {
   t.check(ca && cb && Math.hypot(ca[0] - cb[0], ca[1] - cb[1]) > 6, 'their soldiers stand as two bodies apart', ca && cb ? f2(Math.hypot(ca[0] - cb[0], ca[1] - cb[1])) : 'none');
   await smSpeed(t, P, 1);
   await t.checkDigest(P.H, P.G);
+});
+
+// =====================================================================================================
+// HV — one world (docs/ref/ARMY-AI-PLAN.md M1; the plan's HO1–HO4 — HO is taken by the horses): a NORMAL player (no
+// simulation) near the armies. 3a's clock runs for live marches too (the column of 3b follows it), arrivals and meetings
+// happen live, liveness goes by engagement group (a battle's two sides together)
+// =====================================================================================================
+// the forced war near the start of smWar, for a normal player (pairCtx: no simulation), the AI paused (plans, diplomacy)
+async function nearWar(t, P) {
+  const r = await smWar(t, P);
+  r.RH.dbg.stop(true);
+  return r;
+}
+// a point at distance d along a route (game.realms.routeOf: pts / cum — x may run past the seam)
+function hvAt(g, d) {
+  d = Math.max(0, Math.min(g.len, d));
+  let k = 0;
+  while (k + 2 < g.cum.length && g.cum[k + 1] < d) k++;
+  const u = (d - g.cum[k]) / Math.max(1e-6, g.cum[k + 1] - g.cum[k]);
+  return [g.pts[k * 2] + (g.pts[k * 2 + 2] - g.pts[k * 2]) * u, g.pts[k * 2 + 1] + (g.pts[k * 2 + 3] - g.pts[k * 2 + 1]) * u];
+}
+const hvD = (f, x0, y0, x1, y1) => Math.hypot(f.game.world.dx(x0, x1), y0 - y1);
+// an army's clock set (host) so that it stands at distance d along its route now (a test setup: where the march has got to)
+function hvClock(H, id, d, path = null) {
+  const a = RZ(H).armies.get(id);
+  H.game.net.emit('realm.army', { a: { ...a, path: path || a.path, d0: Math.round(d * 100) / 100, t0: Math.round(H.game.worldTime * 100) / 100 } });
+  H.game.net.flush();
+}
+// a route the other way (as goHome turns an army back): two armies head-on on the very same way
+function hvReverse(H, p) {
+  if (p.c) return { f: p.t, r: [], t: p.f, c: p.c.slice().reverse() };
+  const rr = [];
+  for (let i = p.r.length - 2; i >= 0; i -= 2) rr.push(p.r[i], p.r[i + 1] ? 0 : 1);
+  return { f: RZ(H).routeOf({ path: p }).end, r: rr };
+}
+// the first distance along a's route (from d0, forward) whose point is within r of (x, y); null if none
+function hvFirstWithin(H, a, x, y, r, d0 = 0) {
+  const g = RZ(H).routeOf(a);
+  for (let d = d0; d <= g.len; d += 1) { const p = hvAt(g, d); if (hvD(H, p[0], p[1], x, y) < r) return d; }
+  return null;
+}
+// both players at (x, y) (a free spot when the ground is loaded there)
+async function hvStand(t, H, MH, G, MG, x, y) {
+  const q = A.freeSpot(H, MH, x, y, { rMin: 0, rMax: 6 }) || [x, y];
+  await btFar(t, H, MH, G, MG, q[0], q[1]);
+  return q;
+}
+const hvRow = (f, id) => RZ(f).armies.get(id) || null;
+// do a column's soldiers keep up with its anchor (host)? The anchor runs on 3a's clock and never waits, so the soldiers
+// must: a column filing through a town's streets or round a wood stretches for a while (the soldiers off their slots walk
+// faster — soldier.js follow — and close up), one that cannot keep up stays strung out. Each look (after the column's
+// first 8 s on the ground: the soldiers come in behind its lines): the median soldier-to-slot distance; and for every
+// soldier, how long it has been more than HV_SLOT.far tiles off its slot without a break (game seconds, F.T)
+const HV_SLOT = { med: 3, medShare: 0.9, far: 6, farS: 30 }; // the median ≤ 3 tiles in ≥ 90 % of the looks; nobody > 6 tiles off for > 30 s
+function hvKeepUp() {
+  const since = new Map(), W = { looks: 0, medOk: 0, worstMed: 0, farthest: 0, longest: 0 };
+  return {
+    W,
+    see(F) {
+      if (!F || !(F.T > 8)) return;
+      const L = [...(F.live?.values() || [])].filter((m) => !m.dead && m._slot);
+      if (L.length < 10) return;
+      const sd = L.map((m) => Math.hypot(m._slot[0] - m.x, m._slot[1] - m.y)), med = sd.slice().sort((p, q) => p - q)[sd.length >> 1];
+      W.looks++; if (med <= HV_SLOT.med) W.medOk++;
+      W.worstMed = Math.max(W.worstMed, med); W.farthest = Math.max(W.farthest, ...sd);
+      L.forEach((m, i) => { if (sd[i] > HV_SLOT.far) { if (!since.has(m)) since.set(m, F.T); W.longest = Math.max(W.longest, F.T - since.get(m)); } else since.delete(m); });
+    },
+    ok: () => W.looks > 10 && W.medOk >= W.looks * HV_SLOT.medShare && W.longest <= HV_SLOT.farS,
+    txt: () => `${W.looks} looks · median ≤ ${HV_SLOT.med} in ${W.medOk} (worst ${f2(W.worstMed)}) · longest > ${HV_SLOT.far} tiles off ${f2(W.longest)} s · farthest ${f2(W.farthest)}`,
+  };
+}
+
+def('HV1', {
+  title: 'HV: one clock — a live army near a normal player keeps marching on the map\'s clock, arrives and lays the siege outside the walls (plan HO1)',
+  src: 'village', timeout: 420000,
+  expected: 'A forced war near the start (no simulation, the AI paused); the start village\'s neighbour of the enemy has 400 soldiers and sends 120 at the village (dbg.launch); the players stand 30 tiles off its road, ~60 from the village. The army goes live near them and keeps marching: every 250 ms while live, a march has v > 0 and its column\'s anchor is within 2 tiles of its place on the clock (dbg.pos) — never frozen (owner: "um exército chegou em uma vila e não começou o cerco") — and its soldiers keep up with that anchor (after the column\'s first 8 s: the median soldier ≤ 3 tiles from its slot in ≥ 90 % of the samples, no soldier > 6 tiles off its slot for more than 30 s at a stretch); within 200 s of going live it is in state siege, its row within 3 tiles of the stop point outside the walls (stopAt); no soldier of it within 0.6 × the village\'s radius of its centre before the siege\'s assault; digest equal',
+  api: 'game/realms.js simStep (live marches arrive) / liveCheck (groups, runClock) / stopOf, game/warfare.js marchTick (anchor = posOf) / routeAhead (clipped at stopAt)',
+}, async (t) => {
+  const { H, G, MH, MG } = await pairCtx(t);
+  const { s0, from, kf, RH, g } = await nearWar(t, { H, G });
+  t.defer(() => btHeal(H, s0.id));
+  t.defer(() => { if (RZ(H).owner(s0.id) !== s0.k) RZ(H).dbg.capture(s0.id, s0.k); H.game.net.flush(); });
+  // the players beside the road, ~60 tiles out of the village (the army far: not live yet)
+  const probe = RH.dbg.route(from.id, s0.id);
+  t.need(probe, 'a way from the enemy place to the village');
+  const rg = RH.routeOf({ path: probe }), dV = hvFirstWithin(H, { path: probe }, s0.x, s0.y, 55);
+  t.need(rg && dV != null, 'the road nears the village');
+  const p0 = hvAt(rg, dV), p1 = hvAt(rg, Math.min(rg.len, dV + 2)), ux = p1[0] - p0[0], uy = p1[1] - p0[1], ul = Math.hypot(ux, uy) || 1;
+  const Q = await hvStand(t, H, MH, G, MG, p0[0] - (uy / ul) * 30, p0[1] + (ux / ul) * 30);
+  t.log(`players at ${f2(Q[0])},${f2(Q[1])}: ${f2(hvD(H, Q[0], Q[1], s0.x, s0.y))} from ${s0.name}, road ${f2(rg.len)} tiles from ${from.name}`);
+  RH.dbg.garrison(from.id, 400); g.net.flush();
+  const a0 = RH.dbg.launch(from.id, s0.id, 120); g.net.flush();
+  t.need(a0, 'the army sets out');
+  t.defer(() => { if (H.game.warfare.forces.has(a0.id)) H.game.warfare.dematerialize(a0.id); H.game.net.emit('realm.army', { del: a0.id }); H.game.net.flush(); });
+  // (where the march has got to: ~140 tiles from the players — not live yet)
+  const dIn = hvFirstWithin(H, hvRow(H, a0.id), Q[0], Q[1], 140);
+  if (dIn != null && dIn > 1) hvClock(H, a0.id, dIn);
+  const stopD = RH.stopOf(hvRow(H, a0.id)), stopP = hvAt(RH.routeOf(hvRow(H, a0.id)), stopD);
+  const st = () => { const a = hvRow(H, a0.id), F = H.game.warfare.forces.get(a0.id); return a ? `${a.state}${a.live ? '*' : ''} v ${a.v} at ${f2(a.x)},${f2(a.y)} · d ${f2(RH.distOf(a))}/${f2(stopD)} · force ${F?.kind || '-'} ${F?.phase || ''}` : 'gone'; };
+  // while live: never frozen, the column on the clock
+  let bad = null, samples = 0, near = null, liveT = 0;
+  const keep = hvKeepUp();
+  const w = t.watch(() => {
+    const a = hvRow(H, a0.id), F = H.game.warfare.forces.get(a0.id);
+    if (!a || !a.live) return;
+    if (!liveT) liveT = performance.now();
+    if (a.state === 'march' && F?.kind === 'march' && F.anchor) {
+      samples++;
+      const p = RH.dbg.pos(a0.id), d = hvD(H, F.anchor.x, F.anchor.y, p[0], p[1]);
+      if (!(a.v > 0) || d > 2) bad = bad || `v ${a.v} anchor ${f2(d)} tiles from the clock · ${st()}`;
+      keep.see(F);
+    }
+    const sf = F?.kind === 'siege' ? F : null;
+    if (!sf || sf.phase !== 'assault') for (const m of soldiersOf(H, kf)) if (hvD(H, m.x, m.y, s0.x, s0.y) < 0.6 * s0.r) near = near || `${m.nid} ${f2(hvD(H, m.x, m.y, s0.x, s0.y))} from the centre (${F?.kind} ${F?.phase})`;
+  }, 250);
+  await t.waitFor(() => hvRow(H, a0.id)?.live && liveOn(G, a0.id), 120000, 'near the players the army goes live (both peers)', st);
+  const tLive = performance.now();
+  await t.waitFor(() => hvRow(H, a0.id)?.state === 'siege', 200000, 'within 200 s of going live it reaches the village and lays siege to it', st);
+  const tSiege = performance.now();
+  const a1 = hvRow(H, a0.id);
+  t.check(tSiege - tLive < 200000, 'it besieges within 200 s of going live', `${f2((tSiege - tLive) / 1000)} s`);
+  t.check(hvD(H, a1.x, a1.y, stopP[0], stopP[1]) < 3, 'its siege row stands at the stop point outside the walls (stopAt)', `${f2(hvD(H, a1.x, a1.y, stopP[0], stopP[1]))} tiles · ${f2(hvD(H, a1.x, a1.y, s0.x, s0.y))} from the centre (r ${s0.r})`);
+  t.check(samples > 20 && !bad, 'every 250 ms while live: marching (v > 0) and its column\'s anchor ≤ 2 tiles from its place on the clock', bad || `${samples} samples`);
+  t.check(keep.ok(), `its soldiers keep up with the anchor: the median ≤ ${HV_SLOT.med} tiles from its slot in ≥ ${HV_SLOT.medShare * 100} % of the samples, nobody > ${HV_SLOT.far} tiles off for more than ${HV_SLOT.farS} s`, keep.txt());
+  await t.waitFor(() => H.game.warfare.forces.get(a0.id)?.kind === 'siege', 6000, 'the playable siege on the ground (3b)', st);
+  await t.sleep(15000);
+  w.stop();
+  t.check(!near, `no soldier of it within 0.6 × r (${f2(0.6 * s0.r)}) of the village's centre before the assault`, near || 'none');
+  t.check(liveOn(G, a0.id) && RZ(G).armies.get(a0.id)?.state === 'siege', 'the guest has it live and besieging', `${RZ(G).armies.get(a0.id)?.state}`);
+  await t.checkDigest(H, G);
+});
+
+def('HV2', {
+  title: 'HV: two enemy columns meet near a normal player — both live, they stop and fight there, the battle is played on the ground and decided (plan HO2)',
+  src: 'village', timeout: 480000,
+  expected: 'A forced war near the start; two places of the two kingdoms near the start whose ways to each other are the same road both ways (sameWay); an army from each at the other (60 and 40, cmd 0), each on the way dbg.launch gave it (no route forced), ~45 tiles from the road\'s middle, the first with engines in its train (2 trebuchets, a ram), the players 40 tiles off the middle: both live; within 60 s both rows are in battle with each other as foe; within 2 s of that both forces are kind battle (3a\'s battle group live together: materialize makes both sides in one call); a report of the battle force to 3a keeps the army\'s engines on both peers; no force ever pending for more than 1.5 s; the battle is played and decided on the ground: the news "O exército do Reino de X venceu …" within 300 s; digest equal',
+  api: 'game/realms.js simStep (meetings: live rows) / liveCheck (battle group), game/warfare.js materialize (both sides at once, pending only transient) / startBattle (the 3a army kept) / finishForce → settle',
+}, async (t) => {
+  const { H, G, MH, MG } = await pairCtx(t);
+  const { s0, kf, K0, RH, g } = await nearWar(t, { H, G });
+  // (two places of the two kingdoms whose ways to each other are the same road: each army on the way dbg.launch gives it)
+  const S = realmOf(H).settlements, byD = (k) => S.filter((q) => RH.owner(q.id) === k).map((q) => [hvD(H, q.x, q.y, s0.x, s0.y), q]).sort((p, q) => p[0] - q[0]).slice(0, 30).map(([, q]) => q);
+  let P0 = null, P1 = null, probe = null;
+  for (const p of byD(kf)) {
+    for (const q of byD(K0)) { if (hvD(H, p.x, p.y, q.x, q.y) > 900) continue; const wy = sameWay(H, p, q), L = wy ? RH.routeOf({ path: wy }).len : 0; if (L >= 110 && L <= 900) { P0 = p; P1 = q; probe = wy; break; } }
+    if (P0) break;
+  }
+  t.need(probe, 'two places of the two kingdoms near the start joined by the same road both ways');
+  RH.dbg.garrison(P0.id, 400); RH.dbg.garrison(P1.id, 400); g.net.flush();
+  const rg = RH.routeOf({ path: probe }), M = hvAt(rg, rg.len / 2), M1 = hvAt(rg, rg.len / 2 + 2), ux = M1[0] - M[0], uy = M1[1] - M[1], ul = Math.hypot(ux, uy) || 1;
+  const Q = await hvStand(t, H, MH, G, MG, M[0] - (uy / ul) * 40, M[1] + (ux / ul) * 40);
+  const n0 = RH.news.length;
+  // (launched and put on the road in one go: liveCheck sees them only where they are put)
+  const a = RH.dbg.launch(P0.id, P1.id, 60), b = RH.dbg.launch(P1.id, P0.id, 40);
+  g.net.flush();
+  t.need(a && b, 'both armies set out');
+  t.defer(() => { for (const q of [a, b]) { if (H.game.warfare.forces.has(q.id)) H.game.warfare.dematerialize(q.id); H.game.net.emit('realm.army', { del: q.id }); } H.game.net.flush(); });
+  const ENG = [2, 0, 1, 0];
+  H.game.net.emit('realm.army', { a: { ...hvRow(H, a.id), eng: ENG } }); H.game.net.flush(); // (engines in its train)
+  hvClock(H, a.id, Math.max(0, rg.len / 2 - 45));
+  hvClock(H, b.id, Math.max(0, RH.routeOf(hvRow(H, b.id)).len / 2 - 45)); // (its own way: the same road, the other direction)
+  t.log(`${P0.name} (${kf}) ↔ ${P1.name} (${K0}): ${f2(rg.len)} tiles by road both ways`);
+  t.log(`${a.id} (${kf}, 60) and ${b.id} (${K0}, 40) head-on; players ${f2(hvD(H, Q[0], Q[1], M[0], M[1]))} from the middle of a ${f2(rg.len)}-tile road`);
+  const st = (q) => { const x = hvRow(H, q.id), F = H.game.warfare.forces.get(q.id); return x ? `${q.id} ${x.state}${x.live ? '*' : ''} v ${x.v} foe ${x.foe || '-'} n${x.n} · ${F?.kind || '-'} ${F?.phase || ''}` : `${q.id} gone`; };
+  const pend = new Map();
+  let pendMax = 0;
+  const w = t.watch(() => {
+    const now = performance.now();
+    for (const q of [a, b]) {
+      const F = H.game.warfare.forces.get(q.id);
+      if (F?.kind === 'pending') { if (!pend.has(q.id)) pend.set(q.id, now); pendMax = Math.max(pendMax, now - pend.get(q.id)); } else pend.delete(q.id);
+    }
+  }, 50);
+  await t.waitFor(() => hvRow(H, a.id)?.live && hvRow(H, b.id)?.live, 20000, 'both columns live near the players', () => `${st(a)} | ${st(b)}`);
+  t.check(hvRow(H, a.id).v > 0 && hvRow(H, b.id).v > 0, 'live, both keep marching (v > 0)', `${st(a)} | ${st(b)}`);
+  const gap = () => { const p = RH.dbg.pos(a.id), q = RH.dbg.pos(b.id); return p && q ? f2(hvD(H, p[0], p[1], q[0], q[1])) : '-'; };
+  t.log(`routes: ${JSON.stringify(hvRow(H, a.id).path)} · ${JSON.stringify(hvRow(H, b.id).path)} · ${gap()} apart`);
+  await t.waitFor(() => { const x = hvRow(H, a.id), y = hvRow(H, b.id); return x?.state === 'battle' && y?.state === 'battle' && x.foe === b.id && y.foe === a.id; }, 60000, 'within 60 s they meet: both in battle, each the other\'s foe', () => `${st(a)} | ${st(b)} · ${gap()} apart`);
+  const tB = performance.now();
+  await t.waitFor(() => [a, b].every((q) => H.game.warfare.forces.get(q.id)?.kind === 'battle'), 2000 + RT(), 'within 2 s both forces are kind battle (3b plays the battle)', () => `${st(a)} | ${st(b)}`);
+  t.note(`both forces in battle ${f2((performance.now() - tB) / 1000)} s after the meeting`);
+  // (3b reports the battle force to 3a every few s: the army's engines stay what they were — never wiped to none)
+  const WH = H.game.warfare, r0 = (WH.reportLog || []).length;
+  await t.waitFor(() => (WH.reportLog || []).slice(r0).some(([id, r]) => id === a.id && r.kind === 'battle') || !WH.forces.has(a.id), 12000 + RT(), 'a report of its battle force to 3a');
+  await t.sleep(RT() + 300);
+  t.check(JSON.stringify(hvRow(H, a.id)?.eng) === JSON.stringify(ENG) && JSON.stringify(RZ(G).armies.get(a.id)?.eng) === JSON.stringify(ENG), 'its engines kept through the battle\'s reports (host and guest rows)', `host ${JSON.stringify(hvRow(H, a.id)?.eng)} · guest ${JSON.stringify(RZ(G).armies.get(a.id)?.eng)} · want ${JSON.stringify(ENG)}`);
+  await t.waitFor(() => RH.news.slice(n0).some((r) => r[3] === 'won'), 300000, 'the battle is decided on the ground: news "won" within 300 s', () => `${st(a)} | ${st(b)} · ${newsOn(H).slice(-2).join(' | ')}`);
+  w.stop();
+  t.check(pendMax <= 1500, 'no force pending for more than 1.5 s', `${f2(pendMax / 1000)} s`);
+  const won = RH.news.slice(n0).find((r) => r[3] === 'won');
+  t.log(MH.realms.newsText(H.game, won));
+  await t.waitFor(() => RZ(G).news.some((r) => r[0] === won[0]), 3000 + RT(), 'the guest has the news');
+  await t.checkDigest(H, G);
+});
+
+def('HV3', {
+  title: 'HV: following a live column and leaving — no teleport: the map army goes on from where the column was, with its soldiers (plan HO3)',
+  src: 'village', timeout: 360000,
+  expected: 'A forced war near the start; an army of 60 sets out on a way ≥ 190 tiles long between places of the two kingdoms near the start (else from the enemy place toward the village); the players walk beside it (teleported along every 2 s) for ~150 tiles of its road (less when its road is shorter: it must not arrive): it is live and its anchor stays on its place on the clock and its soldiers keep up with it (the median ≤ 3 tiles from its slot in ≥ 90 % of the looks, nobody > 6 tiles off for more than 30 s); the players teleport 400 tiles away: it goes back to the numbers (live 0), its place (dbg.pos) within 4 tiles of the last anchor advanced by v × the time since (no jump back to where 3a once froze it), its soldiers counted the same on both peers; digest equal',
+  api: 'game/realms.js liveCheck (handBack: the clock untouched, no d0 = project), game/warfare.js marchTick',
+}, async (t) => {
+  const { H, G, MH, MG } = await pairCtx(t);
+  const { s0, from, kf, K0, RH, g } = await nearWar(t, { H, G });
+  // (a way ≥ 190 tiles long between places of the two kingdoms near the start: 150 to follow, and some left — else from
+  //  the enemy place to the village)
+  const S = realmOf(H).settlements, wayLen = (p, T) => { const r = RH.dbg.route(p.id, T.id); return r ? RH.routeOf({ path: r }).len - T.r - 14 : 0; };
+  const byD = (k, o) => S.filter((q) => RH.owner(q.id) === k).map((q) => [hvD(H, q.x, q.y, o.x, o.y), q]).sort((p, q) => p[0] - q[0]).slice(0, 10).map(([, q]) => q);
+  let src = from, dst = s0;
+  for (const [p, T] of [...byD(kf, s0).map((q) => [q, s0]), ...byD(K0, from).map((q) => [q, from])]) { const L = wayLen(p, T); if (L >= 190 && L < 900) { src = p; dst = T; break; } }
+  RH.dbg.garrison(src.id, 400); g.net.flush();
+  const a0 = RH.dbg.launch(src.id, dst.id, 60); g.net.flush();
+  t.need(a0, 'the army sets out');
+  t.defer(() => { if (H.game.warfare.forces.has(a0.id)) H.game.warfare.dematerialize(a0.id); H.game.net.emit('realm.army', { del: a0.id }); H.game.net.flush(); });
+  const rg = RH.routeOf(hvRow(H, a0.id)), stopD = RH.stopOf(hvRow(H, a0.id)), follow = Math.min(150, stopD - 40);
+  t.need(follow > 60, 'a road long enough to follow', `${f2(stopD)} tiles to the stop`);
+  if (follow < 150) t.note(`its road is ${f2(stopD)} tiles to the stop: followed for ${f2(follow)}`);
+  const side = (d) => { const p = hvAt(rg, d), q = hvAt(rg, Math.min(rg.len, d + 2)), ux = q[0] - p[0], uy = q[1] - p[1], ul = Math.hypot(ux, uy) || 1; return [p[0] - (uy / ul) * 7, p[1] + (ux / ul) * 7]; };
+  const d0 = RH.distOf(hvRow(H, a0.id));
+  { const [x, y] = side(d0 + 4); await hvStand(t, H, MH, G, MG, x, y); }
+  await t.waitFor(() => hvRow(H, a0.id)?.live && H.game.warfare.forces.get(a0.id)?.kind === 'march', 20000, 'beside it: live, a column on the ground');
+  let off = 0, last = null, k = 0;
+  const keep = hvKeepUp();
+  while (RH.distOf(hvRow(H, a0.id)) - d0 < follow) {
+    const a = hvRow(H, a0.id), F = H.game.warfare.forces.get(a0.id);
+    if (!(a && a.state === 'march' && a.live && F)) t.assert(false, 'it marches on, live, while followed', `${a?.state} live ${a?.live} force ${F?.kind}`);
+    k++;
+    const p = RH.dbg.pos(a0.id);
+    off = Math.max(off, hvD(H, F.anchor.x, F.anchor.y, p[0], p[1]));
+    keep.see(F);
+    const [x, y] = side(RH.distOf(a) + 3);
+    A.teleport(G, x + 1.5, y); A.teleport(H, x, y);
+    await t.sleep(2000);
+  }
+  t.check(off < 2.5, 'live and marching all the way, its column\'s anchor on its place on the clock', `${k} looks · ${f2(off)} tiles at most · ${f2(RH.distOf(hvRow(H, a0.id)) - d0)} tiles followed from ${src.name}`);
+  t.check(keep.ok(), `in view all the way, its soldiers keep up with the anchor: the median ≤ ${HV_SLOT.med} tiles from its slot in ≥ ${HV_SLOT.medShare * 100} % of the looks, nobody > ${HV_SLOT.far} tiles off for more than ${HV_SLOT.farS} s`, keep.txt());
+  const n1 = hvRow(H, a0.id).n;
+  { const F = H.game.warfare.forces.get(a0.id); last = { x: F.anchor.x, y: F.anchor.y, d: RH.distOf(hvRow(H, a0.id)), wt: H.game.worldTime, v: hvRow(H, a0.id).v }; }
+  const pf = RH.dbg.pos(a0.id);
+  t.check(hvD(H, last.x, last.y, pf[0], pf[1]) < 2, 'the last anchor is the clock\'s place', f2(hvD(H, last.x, last.y, pf[0], pf[1])));
+  // away: numbers again — from the same place, going on
+  { const p = RH.dbg.pos(a0.id); await hvStand(t, H, MH, G, MG, p[0], p[1] + 400); }
+  await t.waitFor(() => !hvRow(H, a0.id)?.live && !liveOn(G, a0.id) && !H.game.warfare.forces.has(a0.id), 20000, 'far from everyone: numbers again (live 0)', () => `live ${hvRow(H, a0.id)?.live}`);
+  const a2 = hvRow(H, a0.id), p2 = RH.dbg.pos(a0.id), want = hvAt(rg, last.d + last.v * (H.game.worldTime - last.wt));
+  t.check(a2.state === 'march' && a2.v > 0, 'it marches on by numbers', `${a2.state} v ${a2.v}`);
+  t.check(hvD(H, p2[0], p2[1], want[0], want[1]) < 4, 'its place: the last anchor advanced by v × the time since (no jump)', `${f2(hvD(H, p2[0], p2[1], want[0], want[1]))} tiles`);
+  await t.waitFor(() => RZ(G).armies.get(a0.id)?.n === a2.n, 2000 + RT(), 'the same soldiers on both peers');
+  t.check(a2.n === n1, 'with its soldiers counted (nobody fell: the same n)', `${n1} → ${a2.n}`);
+  await t.checkDigest(H, G);
+});
+
+def('HV4', {
+  title: 'HV: a battle\'s two sides are live together — one live column meets one that is not, near the edge of the live range (plan HO4)',
+  src: 'village', timeout: 480000,
+  expected: 'A forced war near the start; two armies head-on on one road (cmd 0), the players on the far side of the first: it is ~100 tiles from them (live), the other ~135 (in the band between WAR.live 120 and liveOut 150: not live); they meet ~115 / ~125 from the players; within 2 s of the battle both forces are live or neither is (the battle\'s group: one side live pulls the other in — never one side on the ground and the other in the numbers), and it stays so; the battle is decided: news "won" within 300 s; digest equal',
+  api: 'game/realms.js liveCheck / liveGroups (a battle group: both rows), simStep (rounds only when the group is not live), game/warfare.js materialize',
+}, async (t) => {
+  const { H, G, MH, MG } = await pairCtx(t);
+  const { s0, from, RH, g } = await nearWar(t, { H, G });
+  RH.dbg.garrison(from.id, 400); RH.dbg.garrison(s0.id, 400); g.net.flush();
+  const probe = RH.dbg.route(from.id, s0.id), rg = RH.routeOf({ path: probe });
+  // a 18 tiles before the middle, b 18 after it (36 apart), the players on a's side of the road's line, 100 from a
+  const da = Math.max(0, rg.len / 2 - 18), Pa = hvAt(rg, da), Pb = hvAt(rg, rg.len / 2 + 18), ux = H.game.world.dx(Pa[0], Pb[0]), uy = Pa[1] - Pb[1], ul = Math.hypot(ux, uy) || 1;
+  const Q = await hvStand(t, H, MH, G, MG, Pa[0] + (ux / ul) * 100, Pa[1] + (uy / ul) * 100);
+  const n0 = RH.news.length;
+  // (launched and put on the road in one go: liveCheck sees them only where they are put)
+  const a = RH.dbg.launch(from.id, s0.id, 50), b = RH.dbg.launch(s0.id, from.id, 40);
+  g.net.flush();
+  t.need(a && b, 'both armies set out');
+  t.defer(() => { for (const q of [a, b]) { if (H.game.warfare.forces.has(q.id)) H.game.warfare.dematerialize(q.id); H.game.net.emit('realm.army', { del: q.id }); } H.game.net.flush(); });
+  hvClock(H, a.id, da);
+  { const back = hvReverse(H, hvRow(H, a.id).path); hvClock(H, b.id, Math.max(0, RH.routeOf({ path: back }).len / 2 - 18), back); } // (the same way, the other direction)
+  const dist = (q) => { const p = RH.dbg.pos(q.id); return p ? hvD(H, p[0], p[1], Q[0], Q[1]) : -1; };
+  { const pa = RH.dbg.pos(a.id), pb = RH.dbg.pos(b.id); t.log(`${a.id} ${f2(dist(a))} and ${b.id} ${f2(dist(b))} from the players, ${f2(hvD(H, pa[0], pa[1], pb[0], pb[1]))} apart`); }
+  const st = (q) => { const x = hvRow(H, q.id), F = H.game.warfare.forces.get(q.id); return x ? `${q.id} ${x.state}${x.live ? '*' : ''} foe ${x.foe || '-'} n${x.n} ${f2(dist(q))} tiles · ${F?.kind || '-'} ${F?.phase || ''}` : `${q.id} gone`; };
+  let before = null;
+  const w0 = t.watch(() => { const x = hvRow(H, a.id), y = hvRow(H, b.id); if (x?.state === 'march' && y?.state === 'march') before = { a: !!x.live, b: !!y.live, da: dist(a), db: dist(b) }; }, 50);
+  await t.waitFor(() => hvRow(H, a.id)?.state === 'battle' && hvRow(H, b.id)?.state === 'battle', 60000, 'they meet: a battle', () => `${st(a)} | ${st(b)}`);
+  w0.stop();
+  t.note(`just before the battle: ${a.id} live ${before?.a} at ${f2(before?.da)} · ${b.id} live ${before?.b} at ${f2(before?.db)}`);
+  t.check(before && before.a && !before.b, 'the setup: the first live, the other not (in the band between 120 and 150)', JSON.stringify(before));
+  const same = () => { const x = hvRow(H, a.id), y = hvRow(H, b.id); if (!x || !y || x.state !== 'battle' || y.state !== 'battle') return true; const fa = !!x.live && !!H.game.warfare.forces.get(a.id), fb = !!y.live && !!H.game.warfare.forces.get(b.id); return fa === fb; };
+  await t.waitFor(same, 2000 + RT(), 'within 2 s of the battle: both forces live or neither', () => `${st(a)} | ${st(b)}`);
+  let split = null;
+  const w = t.watch(() => { if (!same()) split = split || `${st(a)} | ${st(b)}`; }, 100);
+  t.note(`the battle: ${st(a)} | ${st(b)}`);
+  await t.waitFor(() => RH.news.slice(n0).some((r) => r[3] === 'won'), 300000, 'the battle is decided: news "won" within 300 s', () => `${st(a)} | ${st(b)}`);
+  w.stop();
+  t.check(!split, 'never one side live and the other in the numbers during the battle', split || 'consistent');
+  await t.checkDigest(H, G);
+});
+
+def('HV5', {
+  title: 'HV: a live siege whose end 3b is playing (its retreat) is not cut short by a relief army arriving — 3b settles it first, then the relief finds no siege',
+  src: 'village', timeout: 300000,
+  expected: 'A forced war near the start; an army of 120 lays siege to the start village live (the players beside it); 3b plays the end of that siege (the besiegers retreat: phase retreat, 45 s before it settles); a relief army of the village\'s kingdom arrives meanwhile (dbg.launch relief, a few tiles from its stop). The siege\'s army never turns into a battle while 3b is ending its siege (3a startBattle waits for a side that is finishing; warfare.js materialize never cuts a finishing foe): its siege force ends by 3b\'s settle (stats.settled), it goes home, and the relief, finding no siege, never fights it; digest equal',
+  api: 'game/realms.js startBattle (a side finishing in 3b: not yet) / arrive (relief) / hostSettle, game/warfare.js materialize (finishing foe) / finishForce',
+}, async (t) => {
+  const { H, G, MH, MG } = await pairCtx(t);
+  const { s0, from, K0, RH, g } = await nearWar(t, { H, G });
+  t.defer(() => btHeal(H, s0.id));
+  t.defer(() => { if (RZ(H).owner(s0.id) !== s0.k) RZ(H).dbg.capture(s0.id, s0.k); H.game.net.flush(); });
+  const S = realmOf(H).settlements;
+  const rq = S.filter((q) => q.id !== s0.id && RH.owner(q.id) === K0 && RH.dbg.route(q.id, s0.id)).map((q) => [hvD(H, q.x, q.y, s0.x, s0.y), q]).sort((p, q) => p[0] - q[0])[0]?.[1];
+  t.need(rq, 'a place of the village\'s kingdom with a way to it');
+  RH.dbg.garrison(from.id, 400); RH.dbg.garrison(rq.id, 300); g.net.flush();
+  const a0 = RH.dbg.launch(from.id, s0.id, 120); g.net.flush();
+  t.need(a0, 'the besiegers set out');
+  let b = null;
+  t.defer(() => { for (const q of [a0, b]) { if (!q) continue; if (H.game.warfare.forces.has(q.id)) H.game.warfare.dematerialize(q.id); H.game.net.emit('realm.army', { del: q.id }); } H.game.net.flush(); });
+  const stopP = hvAt(RH.routeOf(hvRow(H, a0.id)), RH.stopOf(hvRow(H, a0.id)));
+  hvClock(H, a0.id, Math.max(0, RH.stopOf(hvRow(H, a0.id)) - 4)); // (almost there)
+  await hvStand(t, H, MH, G, MG, stopP[0] + 12, stopP[1] + 12);
+  const st = (q) => { const x = q && hvRow(H, q.id), F = q && H.game.warfare.forces.get(q.id); return x ? `${q.id} ${x.state}${x.live ? '*' : ''} ${x.phase || ''} foe ${x.foe || '-'} n${x.n} · ${F?.kind || '-'} ${F?.phase || ''}` : `${q?.id} gone`; };
+  await t.waitFor(() => H.game.warfare.forces.get(a0.id)?.kind === 'siege', 60000, 'the siege on the ground (3b)', () => st(a0));
+  await t.sleep(3000);
+  // 3b plays the end of the siege: the besiegers retreat (as when 3b gives it up) — 45 s before it settles
+  const F = H.game.warfare.forces.get(a0.id);
+  F.phase = 'retreat'; F.t = 0;
+  const settled0 = RH.H.stats.settled;
+  b = RH.dbg.launch(rq.id, s0.id, 40, 'relief'); g.net.flush();
+  t.need(b, 'the relief sets out');
+  hvClock(H, b.id, Math.max(0, RH.stopOf(hvRow(H, b.id)) - 8)); // (a few tiles from its stop: it arrives during the retreat)
+  t.log(`relief ${b.id} from ${rq.name}: ${f2(RH.stopOf(hvRow(H, b.id)) - RH.distOf(hvRow(H, b.id)))} tiles from its stop`);
+  let cut = null, met = null;
+  const w = t.watch(() => {
+    const x = hvRow(H, a0.id), Fx = H.game.warfare.forces.get(a0.id), y = hvRow(H, b.id);
+    if (x?.state === 'battle') met = met || `${st(a0)} | ${st(b)}`;
+    if (y?.state === 'battle' && y.foe === a0.id) met = met || `${st(a0)} | ${st(b)}`;
+    if (Fx && Fx.kind !== 'siege' && RH.H.stats.settled === settled0) cut = cut || `${st(a0)} | ${st(b)}`;
+  }, 50);
+  await t.waitFor(() => { const y = hvRow(H, b.id); return !y || y.state !== 'march' || RH.distOf(y) >= RH.stopOf(y) - 0.5; }, 30000, 'the relief reaches its stop while the siege is ending', () => `${st(a0)} | ${st(b)}`);
+  await t.waitFor(() => RH.H.stats.settled > settled0 && H.game.warfare.forces.get(a0.id)?.kind !== 'siege', 90000, '3b settles the siege it was ending (finishForce → settle)', () => `${st(a0)} | ${st(b)}`);
+  await t.waitFor(() => hvRow(H, b.id)?.state !== 'march' || !hvRow(H, b.id), 30000, 'the relief, finding no siege, joins the place or goes home', () => `${st(a0)} | ${st(b)}`);
+  await t.sleep(2000);
+  w.stop();
+  t.check(!met, 'the siege\'s army never in a battle with the relief while 3b was ending its siege', met || 'no battle');
+  t.check(!cut, 'its siege force never cut short (it ended by 3b\'s settle)', cut || 'settled');
+  t.check(!['battle', 'siege'].includes(hvRow(H, a0.id)?.state), 'the besiegers leave (home / gone)', st(a0));
+  await t.checkDigest(H, G);
 });
 
 // =====================================================================================================

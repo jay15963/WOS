@@ -1274,9 +1274,9 @@ seção.
     `t0`, `d0`, `v` (a marcha: a posição sai do relógio — `game.realms.posOf(a)` / `routeOf(a)`), `phase`, `hrs`, `bp`,
     `dw`, `foe`, `since`. `eng` é `[trabuco, catapulta, aríete, torre]`; `report` / `dematerialize` aceitam o array ou o
     objeto `{ treb, cat, ram, tower }`.
-  - Com `live`, a marcha fica parada nos números (`v = 0`); `report(id, { n, eng, state, x, y })` atualiza; ao voltar
-    (`dematerialize`), a marcha continua do ponto da rota mais perto de onde os soldados estavam; `siege` pode trazer
-    `{ hrs, dw, bp, phase }`.
+  - Com `live`, a marcha **continua no relógio da 3a** (um relógio só — ver "Um só relógio" no §14); `report(id, { n,
+    eng, state })` atualiza (a posição da linha nunca vem dos soldados); ao voltar (`dematerialize`), a marcha segue do
+    ponto do próprio relógio; `siege` pode trazer `{ hrs, dw, bp, phase }`.
   - Quando o anfitrião não tem `game.warfare`, `live` nunca é marcado (os números seguem mesmo com um jogador perto; o
     lugar cercado perto de um jogador toca o sino, o povo fica em casa e a guarda vai para o lado do acampamento).
   - Eventos (`game.events`, em todos os pares): `capture { sid, from, to }`, `realms { type: 'rel' | 'army' | 'capture' |
@@ -1289,8 +1289,8 @@ seção.
   - **Acrescentado na 3c (§15)**: `settle(id, { n, outcome: 'won' | 'lost' | 'taken' | 'lifted', x, y })` (anfitrião) — a
     3b chama em `finishForce` e a 3a retoma os números na hora (volta para casa, segura o lugar, segue); `capture(sid, k,
     { army, n })` — a guarnição nova sai dos vencedores (metade, até o máximo; sem exército: 30 % do máximo); um exército
-    vivo que muda de estado é entregue de novo à 3b na forma nova (rematerializado); uma marcha viva **escoltada** por um
-    jogador alistado dela (`game.army.escorted`) mantém o relógio da 3a.
+    vivo que muda de estado é entregue de novo à 3b na forma nova (rematerializado); toda marcha viva mantém o relógio
+    da 3a (antes só a **escoltada** por um alistado — `game.realms.escorted(a)` ainda diz se há escolta).
 
 ### O que 3b oferece (`game.warfare`, anfitrião; os soldados são criaturas no fluxo de entidades como o povo)
 
@@ -1548,7 +1548,8 @@ reino com relações / reputação negativa." Fecha o atalho "sair do reino → 
 
 - `live`: um exército (o seu cerco / a sua batalha) a ≤ 120 tiles de um jogador → `live = 1` e
   `game.warfare.materialize(army)`; ninguém a menos de 150 → `game.warfare.dematerialize(id)` → `{ n, eng, siege }` e os
-  números seguem. Enquanto `live`, a 3a não move, não cerca nem luta com aquele exército; `game.realms.report(id, {…})`.
+  números seguem. Enquanto `live`, a marcha anda no relógio e chega / encontra outros como longe (§14 "Um só relógio"); a
+  3a não roda as horas de cerco nem as rodadas da batalha que a 3b está jogando; `game.realms.report(id, {…})`.
 - **Sem `game.warfare`** (este ramo): `live` nunca é marcado e tudo segue por números.
 - `game.realms.capture(sid, k)` (anfitrião) → `true` quando tomou; faz tudo o que a tomada por números faz (guarnição,
   propriedades, povo, queda do reino).
@@ -1811,19 +1812,62 @@ cada fase e a cada 6 s. Sem `game.realms` nada entra em guerra.
   acampamento (`phase` ≠ `'camp'`), as tendas, estandartes e fogueiras aparecem prontos; as máquinas que ele tem
   (`eng`) aparecem prontas nos seus lugares (trabucos = os que ele tem, no mínimo 1; aríete e torre como sempre, os que
   ele não tem são construídos); em **`'battle'`** a força espera o outro exército da batalha (`army.foe`) e a batalha
-  campal começa quando os dois chegaram; em **`'march'` / `'retreat'`** uma **coluna** nas cores do reino andando pela
-  própria rota da 3a (`routeOf`: os ~200 tiles à frente do ponto onde a 3a parou o relógio dele); em `'camp'` (a
-  reunião de uma campanha) a coluna parada onde está; em `'home'` nada (a guarnição é a guarda do lugar).
-- **Enquanto `live`** a 3a não anda, não cerca (nenhuma hora de cerco por números: sem dano em dobro) nem luta com
-  aquele exército; a 3b reporta as baixas, as máquinas e a posição (`report`). O estado reportado é sempre o da 3a
+  campal começa com os dois lados de uma vez (a 3a deixa os dois vivos juntos; `materialize` cria as duas forças na mesma
+  chamada — "pendente" só por um instante: passados 5 s, o grupo volta aos números); em **`'march'` / `'retreat'`** uma
+  **coluna** nas cores do reino na própria rota da 3a, com a âncora no ponto do relógio (`routeOf`: o caminho à frente
+  só até a parada fora dos muros, renovado quando faltam 40 tiles); em `'camp'` (a reunião de uma campanha) a coluna
+  parada onde está; em `'home'` nada (a guarnição é a guarda do lugar).
+- **Enquanto `live`** a marcha anda no relógio, chega e cerca, encontra outros exércitos (ver "Um só relógio"); a 3a não
+  roda as horas do cerco (sem dano em dobro) nem as rodadas da batalha que a 3b joga; a 3b reporta as baixas e as
+  máquinas (`report`; a posição da linha nunca vem do meio dos soldados). O estado reportado é sempre o da 3a
   (`'siege'`, `'battle'`, `'march'`…): a 3b não decide o destino estratégico.
 - **O jogador se afasta** (ninguém a 150 tiles): a 3a chama `dematerialize` — os soldados somem, o acampamento e as
-  máquinas são desmontados e os números continuam dali: as baixas ficam, a marcha segue do ponto da rota mais perto de
-  onde a coluna estava, o cerco segue com `phase` (acampamento / obras / bombardeio / assalto) e as horas jogadas.
+  máquinas são desmontados e os números continuam dali: as baixas ficam, a marcha segue do ponto do relógio (o mesmo
+  onde a coluna estava: nenhum salto), o cerco segue com `phase` (acampamento / obras / bombardeio / assalto) e as horas
+  jogadas.
 - **Fim jogado perto** (tomada, recuo, batalha decidida): os soldados saem de cena (o recuo e a debandada correm para
   longe; a tomada fica na praça 40 s) e a força fica `done` até a 3a tomá-la de volta; a 3a decide o resto pelos
   números com as baixas jogadas (o lugar já é do vencedor → o exército volta para casa; baixas demais → desiste do
   cerco). Enquanto o jogador continua perto, aquele exército fica parado nos números (ver pendências).
+
+### Um só relógio (plano dos exércitos, etapa M1 — `docs/ref/ARMY-AI-PLAN.md`)
+
+Pedido do dono: "a fonte de verdade tem que começar no mundo de verdade" ("esses dois exércitos ficaram travados", "um
+exército chegou em uma vila e não começou o cerco", "dois exércitos passaram entre eles e não aconteceu nada").
+
+- **A marcha viva não para mais.** Perto de qualquer jogador (não só na simulação ou com escolta) o exército segue no
+  relógio da 3a (`t0`, `d0`, `v`): o mapa e o chão mostram o mesmo ponto. A coluna da 3b tem a âncora **no** ponto do
+  relógio (`marchTick` → `game.realms.posOf`); os soldados seguem os seus lugares atrás dela; um soldado que ficou a
+  mais de 25 tiles do seu lugar, longe da vista de todos (o relógio a 2–5x), passa para junto dele.
+- **Chegadas e encontros acontecem vivos.** A chegada (`arrive`) e os encontros (≤ 10 tiles; uma marcha a ≤ 45 de um
+  cerco inimigo) contam os exércitos vivos também: a coluna chega à parada fora dos muros e o cerco começa ali; duas
+  colunas inimigas que se cruzam param e lutam.
+- **Vivo por grupo, não por exército.** `liveCheck` (a cada 1 s) junta: uma marcha / volta / reunião sozinha; uma
+  batalha — os dois exércitos (e o lugar, numa batalha de um cerco); um cerco — o exército e o lugar. A distância é a do
+  jogador mais perto a qualquer ponto do grupo: abaixo de 120 (ou um membro já vivo e o grupo a ≤ 150) todos ficam vivos
+  na mesma passada; acima de 150 todos voltam aos números juntos. Nunca um lado da batalha no chão e o outro nos
+  números; as rodadas por números só correm quando a batalha não está viva.
+- **Voltar aos números não teleporta**: o relógio nunca parou, então a marcha segue de onde a coluna estava.
+- **As máquinas ficam com o exército**: a força da 3b (batalha, coluna) leva as máquinas que o exército tem e as relata
+  de volta iguais — um cerco atacado por um socorro não perde os trabucos nos relatos da batalha nem ao voltar aos números.
+- **Um fim jogado não é cortado**: enquanto a 3b joga o fim de uma luta (a tomada na praça, o recuo, a debandada, a
+  vitória), a 3a não começa batalha com aquele exército (`startBattle` espera) e `materialize` nunca desfaz a força dele;
+  a 3b resolve primeiro, e quem chega depois encontra o que sobrou.
+- **Caminhos diferentes não se encontram**: cada reino contorna os lugares do outro (`passFor`), então dois exércitos
+  mandados um contra o lugar do outro muitas vezes vão por caminhos diferentes (um pela estrada, por lugares seus; o outro
+  pelo campo) e não se cruzam. Por enquanto (exércitos sem comando, cmd 0) é assim; o contato além dos 10 tiles é da
+  etapa M6.
+- Só uma linha da 3a com motivo explícito (`phase` `'halt'` / `'wait'`, das próximas etapas) para o relógio; uma marcha
+  antiga parada (`v = 0`) de um save volta a andar do ponto onde está.
+- Testes **HV1–HV4** (no plano: HO1–HO4; HO já é dos cavalos): HV1 chegada viva (anda sempre, âncora ≤ 2 tiles do
+  relógio, os soldados acompanham a âncora — a mediana a ≤ 3 tiles do lugar em 90 % das amostras, ninguém a mais de 6 tiles do lugar por mais de 30 s seguidos (a coluna se estica ao sair pelas ruas da vila e se fecha de novo) —, cerco a ≤ 3 tiles da parada,
+  ninguém no centro antes do assalto) · HV2 encontro vivo, cada exército no caminho que o `dbg.launch` deu (dois lugares
+  cujos caminhos de ida e volta são a mesma estrada: os dois em batalha, as duas forças `battle` em ≤ 2 s, nada
+  "pendente" > 1,5 s, as máquinas mantidas nos relatos, a batalha decidida no chão) · HV3 seguir a coluna 150 tiles e
+  sair (os soldados acompanham; o mapa segue do mesmo ponto, com os mesmos soldados) · HV4 grupo: um lado vivo e o outro
+  na faixa 120–150 — os dois vivos juntos na batalha · HV5 um cerco vivo terminando (recuo) e um socorro que chega: nada
+  de batalha, a 3b resolve o cerco, o socorro não acha cerco. WR4 escolhe dois lugares cuja estrada é a mesma nos dois
+  sentidos.
 
 ### Mira automática, golpes e paredes, caminhos (pedido do dono depois de jogar a escaramuça — vale para o jogo todo)
 
@@ -2138,7 +2182,7 @@ ponto da ordem, o inimigo do PvP em vermelho), `ui/mural.js` / `ui/muralEco.js` 
   (fundidos na campanha, em casa) somem.
 - **Marcha escoltada**: um exército vivo marchando / voltando com um alistado dele a ≤ 120 tiles mantém o relógio da 3a
   (`v > 0`): anda, chega, se reúne, encontra outros (as reuniões vivas partem também); a coluna da 3b segue a posição da
-  3a no ritmo dela. Sem escolta, como antes: parado nos números enquanto vivo.
+  3a no ritmo dela. Desde o "Um só relógio" (§14) isso vale para toda marcha viva, com ou sem escolta.
 
 ### Multijogador e saves
 
@@ -2230,8 +2274,8 @@ outro com a plaquinha vermelha "Sobrevivente · Reino de … · inimigo", trocan
 - **Um exército por vez**; para trocar, dar baixa antes. A campanha que o jogador segue é a do seu lugar; sem ela, a do
   reino mais perto da sua casa; com a casa cercada, a defesa dela.
 - **A pedra do trabuco do exército é do exército** (o soldado não gasta as suas).
-- **Marcha escoltada**: o exército vivo com um alistado junto continua marchando pelo relógio da 3a (sem escolta,
-  parado como na 3b).
+- **Marcha escoltada**: o exército vivo com um alistado junto continua marchando pelo relógio da 3a (hoje toda marcha
+  viva faz o mesmo: §14 "Um só relógio").
 - **Viagem com o exército** (**decidido pelo dono**): marchas longas não precisam ser seguidas a pé — o botão "Ir até o
   exército" leva o alistado, a partir de um lugar do seu reino, para junto do exército (ou do acampamento do cerco), sem
   pular o tempo, conferido pelo anfitrião e recusado perto de inimigos, numa luta, com uma máquina de cerco nas mãos ou

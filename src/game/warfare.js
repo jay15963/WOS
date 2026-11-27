@@ -121,7 +121,7 @@ function newForce(game, spec, kind) {
   const F = {
     id, tag, k, kind, sid: spec.sid ?? null, foe: null, phase: 'march', lv, n0, n: n0, x, y, fx: 0, fy: 1,
     units, order: spawnOrder(units), live: new Map(), dead: 0, killed: 0, morale: WAR.morale.start, rallyB: 0, rallyT: 0, genDead: false,
-    t: 0, T: 0, foes: [], army: spec.army || null, eng: { treb: 0, cat: 0, ram: 0, tower: 0, ...(spec.eng || {}) }, pubT: -9, pubSig: '', rep: new Map(), name: R.kingdoms[k]?.name || '?',
+    t: 0, T: 0, foes: [], army: spec.army || null, eng: engObj(spec.eng), pubT: -9, pubSig: '', rep: new Map(), name: R.kingdoms[k]?.name || '?',
     anchor: { x, y }, face: { x: 0, y: 1 }, cap: WAR.cap.side, spawnT: 0,
     // a skirmish (game/skirmish.js): keep = never ends for want of players near, kit = the gear of every soldier, hold = the
     // lines wait for the start, reach = how far it looks for the forces it fights, sk = the match
@@ -192,8 +192,9 @@ export function startBattle(game, a, b) {
   if (!game.net.auth || !game.towns?.realm) return null;
   const p = game.player;
   const A = a.at || (a.x != null ? [a.x, a.y] : [p.x - 20, p.y]), B = b.at || (b.x != null ? [b.x, b.y] : [p.x + 20, p.y]);
-  const FA = newForce(game, { ...a, id: a.id, at: A, army: a.k != null && a.home != null ? a : null }, 'battle');
-  const FB = newForce(game, { ...b, id: b.id, at: B, army: b.k != null && b.home != null ? b : null }, 'battle');
+  const armyOf = (s) => s.army || (s.k != null && s.home != null ? s : null); // (a 3a army: itself, or the spec materialize made of it)
+  const FA = newForce(game, { ...a, id: a.id, at: A, army: armyOf(a) }, 'battle');
+  const FB = newForce(game, { ...b, id: b.id, at: B, army: armyOf(b) }, 'battle');
   FA.foe = FB.id; FB.foe = FA.id;
   // the field: the middle between them, each side deploys gap/2 from it, facing the other
   const cx = (A[0] + B[0]) / 2, cy = (A[1] + B[1]) / 2, dx = B[0] - A[0], dy = B[1] - A[1], d = Math.hypot(dx, dy) || 1, ux = dx / d, uy = dy / d;
@@ -211,46 +212,63 @@ export function startBattle(game, a, b) {
 // 3a hands an army over (near a player — game/realms.js liveCheck): a siege where it besieges (what it has already built
 // by numbers stands at once: the camp, the engines), a battle when it meets the other army of its battle, else a column on
 // its road (marching / going home) or a camp (gathering)
+// (eng: the engines it has — a battle or a column reports them back unchanged; 3a's row would lose them otherwise)
+const specOf = (army) => ({ id: army.id, k: army.k, n: army.n, lv: army.lv, at: [army.x, army.y], sid: army.target >= 0 ? army.target : null, eng: engObj(army.eng), army });
+// a fight whose end 3b is playing out (the victors in the plaza, a retreat, a rout, the winners standing down): never cut
+// short — 3b settles it (the same rule as game/realms.js finishing)
+const finishing = (F) => !F.done && ((F.kind === 'siege' && (F.phase === 'held' || F.phase === 'retreat')) || (F.kind === 'battle' && (F.phase === 'rout' || F.phase === 'won')));
 export function materialize(game, army) {
   if (!game.net.auth || !army || game.warfare.forces.has(army.id)) return game.warfare.forces.get(army?.id) || null;
-  const eng = engObj(army.eng), spec = { id: army.id, k: army.k, n: army.n, lv: army.lv, at: [army.x, army.y], sid: army.target >= 0 ? army.target : null, army };
+  const eng = engObj(army.eng), spec = specOf(army);
   if (army.state === 'siege' && army.target >= 0) {
     // (its engines by numbers: the trebuchets it has are the ones it wants; a ram and two towers as always)
     return startSiege(game, { ...spec, eng: { treb: Math.max(1, eng.treb), ram: 1, tower: 2 }, have: eng, ph: army.phase || 'camp', hrs: army.hrs || 0 });
   }
   if (army.state === 'battle') {
-    // the other army of the battle (army.foe): 3a materializes both — the first one waits for the second
-    for (const F of game.warfare.forces.values()) {
-      if (F.kind !== 'pending' || (army.foe ? F.id !== army.foe : Math.hypot(F.x - army.x, F.y - army.y) > 160 || !atWar(game, F.k, army.k))) continue;
-      game.warfare.forces.delete(F.id);
-      return startBattle(game, F.spec, spec);
+    // the other army of the battle (army.foe): both sides in one call (3a makes the battle's group live together — no side
+    // waits alone with nobody on the ground: "esses dois exércitos ficaram travados")
+    const W = game.warfare, foe = army.foe ? game.realms?.armies?.get(army.foe) : null;
+    if (foe && foe.state === 'battle' && foe.foe === army.id) {
+      const Fo = W.forces.get(foe.id);
+      if (Fo && finishing(Fo)) return null; // (its other side is ending a fight here — a place taken, a rout: 3b settles that first)
+      if (Fo) { if (Fo.kind === 'pending') W.forces.delete(foe.id); else dematerialize(game, foe.id); } // (its old shape: the column it came in)
+      return startBattle(game, specOf(foe), spec)?.[1] || null;
     }
-    const F = { id: army.id, kind: 'pending', spec, x: army.x, y: army.y, k: army.k, phase: 'march', live: null, units: null, n: army.n, foes: [], army };
-    game.warfare.forces.set(army.id, F);
+    for (const F of W.forces.values()) {
+      if (F.kind !== 'pending' || (army.foe ? F.id !== army.foe : Math.hypot(F.x - army.x, F.y - army.y) > 160 || !atWar(game, F.k, army.k))) continue;
+      W.forces.delete(F.id);
+      return startBattle(game, F.spec, spec)?.[1] || null;
+    }
+    // (its other side not in a battle with it any more: a moment's wait — realms.js liveCheck hands it back after a few s)
+    const F = { id: army.id, kind: 'pending', spec, x: army.x, y: army.y, k: army.k, phase: 'march', live: null, units: null, n: army.n, foes: [], army, t0: game.worldTime };
+    W.forces.set(army.id, F);
     return F;
   }
   if (army.state === 'home') return null;
-  // a column on its road (3a's route: the points still ahead of it), or standing (a camp gathering the campaign)
+  // a column on its road (it walks with 3a's clock: its anchor is the army's place on the route — marchTick), or standing
+  // (a camp gathering the campaign)
   const F = newForce(game, spec, 'march');
-  F.path = army.state === 'march' || army.state === 'retreat' ? routeAhead(game, army) : [];
-  const last = F.path[F.path.length - 1];
-  F.goal = last ? { ...last } : { x: army.x, y: army.y };
+  F.path = army.state === 'march' || army.state === 'retreat' ? routeAhead(game, army, F) : [];
   publish(game, F, true);
   return F;
 }
-// the points of an army's route ahead of where 3a froze it (game.realms.routeOf: pts / cum), the next ~200 tiles
-function routeAhead(game, a, far = 200) {
+// the points of an army's route ahead of where its clock has it now (game.realms.routeOf: pts / cum), the next ~200 tiles —
+// never past where it stops (outside the walls of its target: realms.js stopAt). F.pathEnd: how far along they reach
+function routeAhead(game, a, F = null, far = 200) {
   if (Array.isArray(a.path)) return a.path.filter((q) => Array.isArray(q) && q.length >= 2).map(([x, y]) => ({ x, y }));
   if (!a.path || !Array.isArray(a.path.r)) return [];
-  const g = game.realms?.routeOf?.(a);
+  const RR = game.realms, g = RR?.routeOf?.(a);
   if (!g?.pts || !g.cum) return [];
-  const w = game.world, d0 = Number.isFinite(a.d0) ? a.d0 : 0, out = [];
+  const w = game.world, d0 = RR.distOf ? RR.distOf(a) : Number.isFinite(a.d0) ? a.d0 : 0, out = [];
+  const stop = RR.stopOf ? Math.min(g.len, RR.stopOf(a)) : g.len, end = Math.min(stop, d0 + far);
   for (let k = 0; k + 1 < g.cum.length; k++) {
     if (g.cum[k + 1] <= d0) continue;
-    if (g.cum[k] > d0 + far) break;
-    const x = g.pts[(k + 1) * 2], y = g.pts[(k + 1) * 2 + 1];
+    if (g.cum[k] >= end) break;
+    let x = g.pts[(k + 1) * 2], y = g.pts[(k + 1) * 2 + 1];
+    if (g.cum[k + 1] > end) { const u = (end - g.cum[k]) / Math.max(1e-6, g.cum[k + 1] - g.cum[k]); x = g.pts[k * 2] + (x - g.pts[k * 2]) * u; y = g.pts[k * 2 + 1] + (y - g.pts[k * 2 + 1]) * u; }
     out.push({ x: w.near ? w.near(x, a.x) : x, y });
   }
+  if (F) { F.pathEnd = end; F.pathStop = stop; }
   return out;
 }
 // 3a takes it back (nobody near): the soldiers become numbers again, the camp and the engines are struck, the numbers go on
@@ -746,32 +764,32 @@ function endBattle(game, F) {
 }
 
 // ---------- a column on the march ----------
+// One clock (owner: "a fonte de verdade tem que começar no mundo de verdade"): the column's anchor IS the army's place on its
+// route by 3a's clock (game.realms.posOf) — it never runs ahead nor waits; the soldiers keep to their slots behind it. A
+// camp's column stands at the camp. A soldier left far behind out of everyone's sight (the clock at 2–5x) steps up to it.
 function marchTick(game, F) {
-  // marching WITH an enlisted player (phase 3c: 3a's clock runs — game/realms.js maintain): the column follows the army's
-  // place on its road, at most its own pace
   const A = F.army ? game.realms?.armies?.get(F.id) : null;
-  if (A && A.live && A.v > 0 && (A.state === 'march' || A.state === 'retreat')) {
+  if (A) {
     game.realms.posOf(A);
-    const dx = game.world.dx(A.x, F.anchor.x), dy = A.y - F.anchor.y, d = Math.hypot(dx, dy);
-    if (d > 0.5) { F.face = { x: dx / d, y: dy / d }; F.fx = F.face.x; F.fy = F.face.y; }
-    formation(game, F, true);
-    let far = 0, c = 0;
-    for (const m of F.live.values()) { if (m.dead || !m._slot) continue; c++; if (Math.hypot(m._slot[0] - m.x, m._slot[1] - m.y) > 3) far++; }
-    if (d > 0.4 && (!c || far / c < 0.4 || d > 14)) { const s = Math.min(d, WAR.speed.march * WAR.tick * (d > 14 ? 1.6 : 1)); F.anchor.x += F.face.x * s; F.anchor.y += F.face.y * s; }
-    orders(game, F, 'slot', { eng: 0, archerEng: 0 });
-    return;
+    const w = game.world, tx = F.anchor.x + w.dx(A.x, F.anchor.x), ty = A.y, dx = tx - F.anchor.x, dy = ty - F.anchor.y, d = Math.hypot(dx, dy);
+    const moving = (A.state === 'march' || A.state === 'retreat') && A.v > 0;
+    if (moving && Number.isFinite(A._dir)) F.face = { x: Math.cos(A._dir), y: Math.sin(A._dir) };
+    else if (d > 0.5) F.face = { x: dx / d, y: dy / d };
+    F.fx = F.face.x; F.fy = F.face.y;
+    F.anchor.x = tx; F.anchor.y = ty;
+    // the road ahead (shown / debug): refreshed when little of it is left, never past the stop
+    if (moving && F.pathEnd != null && F.pathEnd < F.pathStop - 0.5 && F.pathEnd - game.realms.distOf(A) < 40) F.path = routeAhead(game, A, F);
   }
-  const goal = F.path?.length ? F.path[0] : F.goal;
-  if (!goal) return;
-  const dx = goal.x - F.anchor.x, dy = goal.y - F.anchor.y, d = Math.hypot(dx, dy);
-  if (d < 2) { if (F.path?.length) F.path.shift(); return; }
-  F.face = { x: dx / d, y: dy / d }; F.fx = F.face.x; F.fy = F.face.y;
   formation(game, F, true);
-  let far = 0, c = 0;
-  for (const m of F.live.values()) { if (m.dead || !m._slot) continue; c++; if (Math.hypot(m._slot[0] - m.x, m._slot[1] - m.y) > 3) far++; }
-  if (!c || far / c < 0.4) { const s = Math.min(d, WAR.speed.march * WAR.tick); F.anchor.x += F.face.x * s; F.anchor.y += F.face.y * s; }
   orders(game, F, 'slot', { eng: 0, archerEng: 0 });
+  for (const m of F.live.values()) {
+    if (m.dead || !m._slot || Math.hypot(m._slot[0] - m.x, m._slot[1] - m.y) <= MARCH_LAG) continue;
+    if (inAnyView(game, m.x, m.y, 2, 3) || inAnyView(game, m._slot[0], m._slot[1], 2, 3)) continue;
+    const q = solNear(game, m._slot[0], m._slot[1], 3);
+    if (q) { m.x = q[0]; m.y = q[1]; m._route = null; }
+  }
 }
+const MARCH_LAG = 25; // tiles: a marching soldier this far behind its slot, out of sight, steps up to it
 
 // ---------- tests / debug ----------
 function debugForce(game, id) {
