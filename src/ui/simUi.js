@@ -6,7 +6,6 @@
 // only with nobody in a body). Under the map nothing of the world is drawn (game.sim.noRender: main.js).
 
 import { SPEEDS, PLAY_MAX } from '../game/sim.js';
-import { ZOOM_MIN } from '../game/game.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const CSS = `
@@ -84,7 +83,7 @@ export function installSimUI(game) {
   const touchy = () => !!game.input?.isTouch || matchMedia('(pointer: coarse)').matches;
 
   const mini = () => game.ui?.minimap || null;
-  const playSpan = () => (game.R?.cssW || innerWidth) / ZOOM_MIN; // (the tiles across the gameplay view at its farthest zoom)
+  const playSpan = () => (game.R?.cssW || innerWidth) / game.zoomMin(); // (the tiles across the gameplay view at its farthest zoom)
   let drawT = 0, barKey = '', hintKey = '', notesB = '', placeT = 0, placeKey = '';
 
   // ---------- the map view ----------
@@ -108,7 +107,7 @@ export function installSimUI(game) {
     if (S.speed > PLAY_MAX) { game.events.emit('error', { text: `A ${S.speed}x só no mapa: diminua para ${PLAY_MAX}x ou menos` }); return false; }
     const p = game.player;
     if (p.ghost && Number.isFinite(x)) { p.x = game.world.wrap ? game.world.wrapPos(x) : x; p.y = Math.max(1, Math.min(game.world.H - 2, y)); game.cam.x = p.x; game.cam.y = p.y; }
-    const c = game.cam; c.zoomK = ZOOM_MIN / game.defaultZoom(); c.zoom = ZOOM_MIN; // (the farthest gameplay zoom: the map zoomed in carries on)
+    const c = game.cam, zm = game.zoomMin(); c.zoomK = zm / game.defaultZoom(); c.zoom = zm; // (the farthest gameplay zoom: the map zoomed in carries on)
     S.setView('play');
     return true;
   }
@@ -119,7 +118,7 @@ export function installSimUI(game) {
       else leaveMap();
     }
     if (d.type === 'speed') game.events.emit('toast', { text: `Simulação a ${d.speed}x`, kind: 'info' });
-    barKey = '';
+    // (the bar follows its own key: the speed, the view, who is in a body — the host's state every 3 s rebuilds nothing)
   });
   // zoom the map by k around the screen point (px, py) (k < 1: closer); closer than the gameplay's field of view → the
   // gameplay view there (the wheel, a pinch, the + button)
@@ -237,21 +236,34 @@ export function installSimUI(game) {
     const br = bar.getBoundingClientRect(), nb = br.top < 100 ? Math.round(br.bottom) + 'px' : '0px';
     if (nb !== notesB) { notesB = nb; document.documentElement.style.setProperty('--simbar-b', nb); }
   }
+  // the bar's buttons are rebuilt only when what they show changes (the speed, the view, who is in a body) — never with the
+  // clock: at 50x / 100x the hour moves every frame, and a button replaced under the finger between press and release
+  // loses its click; the date is only its text
+  let dateEl = null, dateTxt = '';
+  bar.addEventListener('click', (e) => {
+    const b = e.target.closest?.('button');
+    if (!b || b.disabled || !bar.contains(b)) return;
+    if (b.dataset.sp) S.setSpeed(+b.dataset.sp);
+    else if (b.dataset.a === 'leave') S.leave();
+    else if (b.dataset.a === 'map') S.setView('map');
+  });
   function renderBar() {
     const host = game.net.role !== 'guest', p = game.player, map = S.view === 'map', any = S.who.size;
     const list = map ? SPEEDS : SPEEDS.filter((s) => s <= PLAY_MAX);
-    const key = [S.speed, S.view, any, p.ghost ? 1 : 0, S.body?.name || '', host ? 1 : 0, game.env.dayIndex, Math.floor(game.env.hour * 6)].join('|');
-    if (key === barKey) return;
-    barKey = key;
-    const why = (s) => (!host ? 'Só o anfitrião muda a velocidade' : s > PLAY_MAX && any ? `${any} jogador(es) num corpo: no máximo ${PLAY_MAX}x` : '');
-    const btns = list.map((s) => `<button data-sp="${s}" class="${s === S.speed ? 'on' : ''}${s > PLAY_MAX ? ' fast' : ''}" ${why(s) ? `disabled title="${esc(why(s))}"` : ''}>${s}x</button>`).join('');
-    const who = p.ghost ? `<span class="sb-who">Espectador</span>` : `<span class="sb-who">Você é ${esc(S.body?.full || S.body?.name || '')} · ${esc(S.body?.role || '')} nv ${S.body?.level || p.level}</span><button class="sb-x" data-a="leave">Sair do corpo</button>`;
-    const others = any ? `<span class="sb-d">${any} num corpo</span>` : '';
-    const toMap = map ? '' : `<button class="sb-map" data-a="map">Mapa</button>`;
-    bar.innerHTML = `<span class="sb-t">SIMULAÇÃO</span><span class="sb-d sb-date">${esc(game.env.clockString?.() || '')}</span>${toMap}<span class="sb-sp">${btns}</span>${who}${others}`;
-    bar.querySelectorAll('[data-sp]').forEach((b) => b.addEventListener('click', () => S.setSpeed(+b.dataset.sp)));
-    bar.querySelector('[data-a=leave]')?.addEventListener('click', () => S.leave());
-    bar.querySelector('[data-a=map]')?.addEventListener('click', () => S.setView('map'));
+    const key = [S.speed, S.view, any, p.ghost ? 1 : 0, S.body?.name || '', S.body?.level || p.level, host ? 1 : 0].join('|');
+    if (key !== barKey) {
+      barKey = key;
+      const why = (s) => (!host ? 'Só o anfitrião muda a velocidade' : s > PLAY_MAX && any ? `${any} jogador(es) num corpo: no máximo ${PLAY_MAX}x` : '');
+      const btns = list.map((s) => `<button data-sp="${s}" class="${s === S.speed ? 'on' : ''}${s > PLAY_MAX ? ' fast' : ''}" ${why(s) ? `disabled title="${esc(why(s))}"` : ''}>${s}x</button>`).join('');
+      const who = p.ghost ? `<span class="sb-who">Espectador</span>` : `<span class="sb-who">Você é ${esc(S.body?.full || S.body?.name || '')} · ${esc(S.body?.role || '')} nv ${S.body?.level || p.level}</span><button class="sb-x" data-a="leave">Sair do corpo</button>`;
+      const others = any ? `<span class="sb-d">${any} num corpo</span>` : '';
+      const toMap = map ? '' : `<button class="sb-map" data-a="map">Mapa</button>`;
+      bar.innerHTML = `<span class="sb-t">SIMULAÇÃO</span><span class="sb-d sb-date"></span>${toMap}<span class="sb-sp">${btns}</span>${who}${others}`;
+      dateEl = bar.querySelector('.sb-date');
+      dateTxt = '';
+    }
+    const d = game.env.clockString?.() || '';
+    if (d !== dateTxt && dateEl) { dateTxt = d; dateEl.textContent = d; }
   }
   function renderHint() {
     const p = game.player, map = S.view === 'map', tch = touchy();

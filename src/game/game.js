@@ -20,6 +20,10 @@ import { drawFauna, ridePose, rideDraw } from '../art/faunaDraw.js'; // wild ani
 artHooks.ridePose = ridePose; artHooks.rideDraw = rideDraw; // a ridden horse is drawn by its rider's pawn (docs/HORSE.md)
 
 export const ZOOM_MIN = 22, ZOOM_MAX = 110; // css px per tile
+// the farthest zoom on this screen: ZOOM_MIN on a big one; a small one (a phone) may go farther, down to ZOOM_FAR, so that its
+// long side still sees ~ZOOM_SEE tiles (a 1280-px screen at ZOOM_MIN) — the same piece of world, not just a smaller window
+export const ZOOM_FAR = 14, ZOOM_SEE = 58;
+export const zoomMinFor = (w, h) => clamp(Math.max(w || 0, h || 0) / ZOOM_SEE, ZOOM_FAR, ZOOM_MIN);
 // interiors (game.indoors from src/game/roofs.js): under a roof the camera eases to a fixed, closer zoom (a reduced
 // field of view; never farther than the player's own zoom) and zoom input is ignored; leaving eases back to the
 // player's zoom. The blend (indoors.zoomK) is a ~1 s smoothstep both ways.
@@ -89,6 +93,8 @@ export class Game {
     this.net = new Net(this);       // role 'solo' until a session makes it 'host' or 'guest'
   }
 
+  zoomMin() { return zoomMinFor(this.R.cssW, this.R.cssH); }
+
   defaultZoom() {
     const m = Math.min(this.R.cssW, this.R.cssH);
     return clamp(m / 12.5, 30, 76);
@@ -102,19 +108,19 @@ export class Game {
       let k = 1;
       try { const v = parseFloat(localStorage.getItem('wos.zoom')); if (Number.isFinite(v)) k = v; } catch { /* ignore */ }
       c.zoomK = clamp(k, 0.45, 2.6);
-      c.zoom = clamp(this.defaultZoom() * c.zoomK, ZOOM_MIN, ZOOM_MAX);
+      c.zoom = clamp(this.defaultZoom() * c.zoomK, this.zoomMin(), ZOOM_MAX);
     }
-    if (req && this.sim?.on) this.sim.zoomReq(req, this.defaultZoom() * c.zoomK <= ZOOM_MIN + 0.5); // (simulation: past the farthest zoom → the world map, game/sim.js)
+    if (req && this.sim?.on) this.sim.zoomReq(req, this.defaultZoom() * c.zoomK <= this.zoomMin() + 0.5); // (simulation: past the farthest zoom → the world map, game/sim.js)
     if (req) {
-      const z = clamp(this.defaultZoom() * c.zoomK * Math.exp(req), ZOOM_MIN, ZOOM_MAX);
+      const z = clamp(this.defaultZoom() * c.zoomK * Math.exp(req), this.zoomMin(), ZOOM_MAX);
       c.zoomK = z / this.defaultZoom();
       c._zoomSave = 0.8;
     }
-    let target = clamp(this.defaultZoom() * c.zoomK, ZOOM_MIN, ZOOM_MAX);
+    let target = clamp(this.defaultZoom() * c.zoomK, this.zoomMin(), ZOOM_MAX);
     if (I && I.zoomK > 0.001) {
       const kind = I.kind || I._lastKind || 'built';
       if (I.kind) I._lastKind = I.kind;
-      const inside = Math.max(target, clamp(this.defaultZoom() * INDOOR_ZOOM[kind], ZOOM_MIN, ZOOM_MAX));
+      const inside = Math.max(target, clamp(this.defaultZoom() * INDOOR_ZOOM[kind], this.zoomMin(), ZOOM_MAX));
       target += (inside - target) * I.zoomK;
     }
     const k = 1 - Math.exp(-dt * 14);

@@ -11807,7 +11807,7 @@ async function smPace(f, ms) {
 def('SM1', {
   title: 'SM: the simulation — both peers spectators on the world map (no body: unseen, nobody\'s target, never hurt); the map zoomed in goes to the gameplay view, zoomed out past it back to the map',
   timeout: 240000,
-  expected: 'A ?sim=1 room: host and guest boot a simulation (the welcome sim), speed 1x, the world map view on both (body.sim-map, the #simmap canvas, nothing drawn under it), both spectators (p.ghost): the other peer\'s copy of each is a ghost (not drawn: state gh), a hostile creature next to a spectator does not pick it (game/ai.js pickTarget: a far stand-in), dealDamage on a spectator does nothing; the whole planet revealed (no fog); the guest zooms the map in (the wheel on #simmap): the gameplay view at the farthest gameplay zoom (cam.zoom = 22); WASD flies it (no collision); zooming out past that zoom (the wheel) takes it back to the map',
+  expected: 'A ?sim=1 room: host and guest boot a simulation (the welcome sim), speed 1x, the world map view on both (body.sim-map, the #simmap canvas, nothing drawn under it), both spectators (p.ghost): the other peer\'s copy of each is a ghost (not drawn: state gh), a hostile creature next to a spectator does not pick it (game/ai.js pickTarget: a far stand-in), dealDamage on a spectator does nothing; the whole planet revealed (no fog); the guest zooms the map in (the wheel on #simmap): the gameplay view at the farthest gameplay zoom (cam.zoom = game.zoomMin(): 22 on a big screen, down to 14 on a small one); WASD flies it (no collision); zooming out past that zoom (the wheel) takes it back to the map',
   api: 'main.js ?sim=1, session welcome sim / packState gh, game/sim.js installSim / simSystem / zoomReq, ui/simUi.js (#simmap, #simbar), game/game.js tick / stepZoom, game/ai.js pickTarget, combat.js dealDamage',
 }, async (t) => {
   const P = await smPair(t);
@@ -11836,7 +11836,7 @@ def('SM1', {
   t.check(!dmg && H.game.player.hp === hp0, 'a spectator takes no damage', `${dmg}`);
   // the map zoomed in → the gameplay view; zoomed out past it → the map
   await smPlay(t, G, sp.x + 4, sp.y + 4);
-  t.check(Math.abs(G.game.cam.zoom - 22) < 1 && !G.doc.body.classList.contains('sim-map') && !smS(G).noRender, 'the guest in the gameplay view at its farthest zoom', `zoom ${f2(G.game.cam.zoom)}`);
+  t.check(Math.abs(G.game.cam.zoom - G.game.zoomMin()) < 1 && !G.doc.body.classList.contains('sim-map') && !smS(G).noRender, 'the guest in the gameplay view at its farthest zoom', `zoom ${f2(G.game.cam.zoom)} (farthest ${f2(G.game.zoomMin())})`);
   const x0 = G.game.player.x, rel = A.holdMove(G, 1, 0);
   t.defer(rel);
   await t.waitFor(() => G.game.player.x > x0 + 2, 4000, 'WASD flies the spectator', () => `${f2(x0)} → ${f2(G.game.player.x)}`);
