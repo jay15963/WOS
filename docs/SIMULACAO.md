@@ -26,9 +26,13 @@
   o anfitrião não passa de 5x ("Alguém está possuindo um NPC: no máximo 5x"). Acima de 5x quem estava na visão do jogo vai
   para o mapa ("Velocidade acima de 5x: visão do mapa") e não volta até a velocidade baixar.
 - **Mapa-múndi** (a tela inteira): o planeta inteiro revelado (sem névoa), reinos, estradas, lugares, exércitos, cercos e
-  batalhas ao vivo. Roda do mouse aproxima / afasta (em volta do cursor), arrastar move, **duplo clique vai para lá**.
+  batalhas ao vivo. Roda do mouse aproxima / afasta (em volta do cursor), arrastar move, **duplo clique vai para lá**; no
+  celular, **pinça com dois dedos** aproxima / afasta (em volta do meio dos dedos), um dedo arrasta, **dois toques vão para
+  lá**; os botões **+ / −** (canto de baixo à direita) servem aos dois.
   **Aproximar além do campo de visão mais aberto do jogo entra na visão do jogo** naquele ponto (o espectador desce lá; quem
-  está num corpo volta para ele). Na visão do jogo, **afastar além do zoom mais aberto volta ao mapa**.
+  está num corpo volta para ele). Na visão do jogo, **afastar além do zoom mais aberto** (roda ou pinça) **ou o botão Mapa**
+  da barra volta ao mapa. No celular a barra fica compacta (as velocidades numa linha) e, na visão do jogo, abaixo do retrato e
+  do minimapa.
 - **Possuir**: espectador na visão do jogo, **clique numa pessoa** (morador, criança, guarda, soldado, saqueador — só gente,
   nunca bicho, andarilho ou esqueleto) ou E perto dela ("Possuir Ana"). A pessoa sai do mundo e você fica no lugar dela,
   com a aparência, o **nível**, o que ela usa (arma na mão, escudo, armadura, elmo — o soldado com a armadura que usa sob o

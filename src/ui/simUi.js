@@ -31,7 +31,23 @@ body.sim-ghost #hud .ab-atk, body.sim-ghost #hud .ab-s, body.sim-ghost #hud .cas
 #simbar .sb-x { padding: 4px 8px; border-radius: 6px; border: 1.5px solid #ec5a4c; background: #5a1e16; color: #ffe7df; font: inherit; cursor: pointer; }
 #simhint { position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 30; padding: 5px 10px; border-radius: 8px; background: rgba(36,22,13,.78);
   color: #f6ead0; font: 600 13px/1.2 "Barlow Condensed", "Segoe UI", system-ui, sans-serif; pointer-events: none; text-align: center; max-width: calc(100vw - 24px); }
-@media (max-width: 700px) { #simbar { top: 4px; gap: 6px; padding: 4px 6px; font-size: 12px; } #simbar .sb-sp button { min-width: 30px; padding: 3px 4px; } }
+#simbar .sb-map { padding: 4px 9px; border-radius: 6px; border: 1.5px solid #6fae72; background: #1f3a22; color: #dff3dc; font: inherit; cursor: pointer; }
+#simzoom { position: fixed; right: max(10px, env(safe-area-inset-right)); bottom: calc(64px + env(safe-area-inset-bottom)); z-index: 30; display: none; flex-direction: column; gap: 8px; }
+body.sim-map #simzoom { display: flex; }
+#simzoom button { width: 46px; height: 46px; border-radius: 12px; border: 2px solid #24160d; background: rgba(58, 38, 22, 0.92); color: #f6ead0;
+  font: 800 26px/1 "Barlow Condensed", "Segoe UI", system-ui, sans-serif; box-shadow: 0 3px 0 rgba(0,0,0,.35); cursor: pointer; touch-action: manipulation; user-select: none; }
+#simzoom button:active { transform: translateY(2px); box-shadow: 0 1px 0 rgba(0,0,0,.35); }
+#simhint { bottom: calc(14px + env(safe-area-inset-bottom)); }
+body:not(.sim-map) #simhint { bottom: calc(150px + env(safe-area-inset-bottom)); }
+@media (max-width: 700px) {
+  #simbar { top: max(4px, env(safe-area-inset-top)); gap: 4px 6px; padding: 4px 6px; font-size: 12px; max-width: calc(100vw - 12px); }
+  #simbar .sb-t { display: none; }
+  #simbar .sb-sp { order: 5; width: 100%; justify-content: center; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  #simbar .sb-sp button { min-width: 0; flex: 1 1 0; padding: 6px 2px; touch-action: manipulation; }
+  #simbar .sb-x, #simbar .sb-map { padding: 5px 8px; touch-action: manipulation; }
+  #simhint { font-size: 12px; padding: 4px 8px; max-width: calc(100vw - 80px); }
+  body:not(.sim-map) #simbar { top: calc(186px + env(safe-area-inset-top)); } /* (the gameplay view: under the HUD's portrait and minimap) */
+}
 `;
 
 export function installSimUI(game) {
@@ -52,6 +68,11 @@ export function installSimUI(game) {
   const hint = document.createElement('div');
   hint.id = 'simhint';
   document.body.appendChild(hint);
+  const zb = document.createElement('div');
+  zb.id = 'simzoom';
+  zb.innerHTML = '<button data-z="in" aria-label="Aproximar">+</button><button data-z="out" aria-label="Afastar">&minus;</button>';
+  document.body.appendChild(zb);
+  const touchy = () => !!game.input?.isTouch || matchMedia('(pointer: coarse)').matches;
 
   const mini = () => game.ui?.minimap || null;
   const playSpan = () => (game.R?.cssW || innerWidth) / ZOOM_MIN; // (the tiles across the gameplay view at its farthest zoom)
@@ -91,31 +112,86 @@ export function installSimUI(game) {
     if (d.type === 'speed') game.events.emit('toast', { text: `Simulação a ${d.speed}x`, kind: 'info' });
     barKey = '';
   });
-  // wheel: zoom around the cursor; past the gameplay's field of view → the gameplay view there
+  // zoom the map by k around the screen point (px, py) (k < 1: closer); closer than the gameplay's field of view → the
+  // gameplay view there (the wheel, a pinch, the + button)
+  function zoomAt(k, px, py) {
+    const m = mini();
+    if (!m || !(k > 0)) return;
+    const [wx, wy] = toWorld(px, py), r = m.mapRect(true);
+    const span = Math.max(playSpan() * 0.9, Math.min(game.world.W, r.span * k));
+    if (k < 1 && span < playSpan() * 1.12) {
+      const f = 1 - playSpan() / r.span, cx = r.cx + (wx - r.cx) * f, cy = r.cy + (wy - r.cy) * f;
+      if (toPlay(cx, cy)) return;
+      center(r.cx, r.cy, playSpan() * 1.12); drawT = 0; return;
+    }
+    const f = 1 - span / r.span;
+    center(r.cx + (wx - r.cx) * f, r.cy + (wy - r.cy) * f, span);
+    drawT = 0;
+  }
+  // wheel (a mouse: steps; a trackpad: many small deltas — by magnitude, as engine/input.js)
   cv.addEventListener('wheel', (e) => {
     e.preventDefault();
-    const m = mini();
-    if (!m) return;
-    const k = e.deltaY > 0 ? 1.22 : 1 / 1.22, [wx, wy] = toWorld(...at(e)), r = m.mapRect(true);
-    const span = Math.max(playSpan() * 0.9, Math.min(game.world.W, r.span * k));
-    if (k < 1 && span < playSpan() * 1.12) { const cx = r.cx + (wx - r.cx) * (1 - k), cy = r.cy + (wy - r.cy) * (1 - k); if (toPlay(cx, cy)) return; center(r.cx, r.cy, playSpan() * 1.12); drawT = 0; return; }
-    center(r.cx + (wx - r.cx) * (1 - span / r.span), r.cy + (wy - r.cy) * (1 - span / r.span), span);
-    drawT = 0;
+    let d = e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1);
+    if (e.ctrlKey) d *= 2.5; // (a trackpad pinch arrives as ctrl+wheel)
+    zoomAt(Math.exp(Math.max(-0.3, Math.min(0.3, d * 0.0016))), ...at(e));
   }, { passive: false });
-  // drag: pan; double click: the gameplay view there
-  let drag = null;
-  cv.addEventListener('pointerdown', (e) => { drag = { x: e.clientX, y: e.clientY, id: e.pointerId }; cv.classList.add('drag'); try { cv.setPointerCapture(e.pointerId); } catch { /* ignore */ } });
+  // the + / − buttons: around the middle of the screen
+  zb.querySelectorAll('[data-z]').forEach((b) => b.addEventListener('click', (e) => {
+    e.stopPropagation();
+    zoomAt(b.dataset.z === 'in' ? 1 / 1.5 : 1.5, (cv.clientWidth || innerWidth) / 2, (cv.clientHeight || innerHeight) / 2);
+  }));
+  // pointers: one drags (pan), two pinch (zoom around their middle, which also pans); a double tap / double click goes to
+  // the gameplay view there
+  const pts = new Map();
+  let pinch = null, lastTap = null;
+  const two = () => { const [p, q] = [...pts.values()]; return { d: Math.hypot(p.x - q.x, p.y - q.y), x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 }; };
+  cv.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    const [x, y] = at(e);
+    pts.set(e.pointerId, { x, y, sx: x, sy: y, t: performance.now(), multi: false });
+    if (pts.size > 1) for (const q of pts.values()) q.multi = true;
+    pinch = pts.size === 2 ? two() : null;
+    cv.classList.add('drag');
+    try { cv.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+  });
   cv.addEventListener('pointermove', (e) => {
-    if (!drag || drag.id !== e.pointerId) return;
+    const p = pts.get(e.pointerId);
+    if (!p) return;
+    const [x, y] = at(e), ox = p.x, oy = p.y;
+    p.x = x; p.y = y;
+    if (pts.size >= 2) {
+      const g = two();
+      if (pinch && pinch.d > 0 && g.d > 0) {
+        // pan by the middle's move, then zoom around it
+        const { W, r } = rect(), kk = r.span / W;
+        center(r.cx - (g.x - pinch.x) * kk, r.cy - (g.y - pinch.y) * kk, r.span);
+        const k = pinch.d / g.d;
+        pinch = g;
+        if (Math.abs(k - 1) > 0.001) zoomAt(k, g.x, g.y);
+      } else pinch = g;
+      drawT = 0;
+      return;
+    }
     const { W, r } = rect(), k = r.span / W;
-    center(r.cx - (e.clientX - drag.x) * k, r.cy - (e.clientY - drag.y) * k, r.span);
-    drag.x = e.clientX; drag.y = e.clientY;
+    center(r.cx - (x - ox) * k, r.cy - (y - oy) * k, r.span);
     drawT = 0;
   });
-  const end = () => { drag = null; cv.classList.remove('drag'); };
+  const end = (e) => {
+    const p = pts.get(e.pointerId);
+    if (!p) return;
+    pts.delete(e.pointerId);
+    pinch = pts.size === 2 ? two() : null;
+    if (!pts.size) cv.classList.remove('drag');
+    if (e.type !== 'pointerup' || p.multi || S.view !== 'map') return;
+    // a tap (barely moved, short): two in a row close together → the gameplay view there
+    const now = performance.now();
+    if (Math.hypot(p.x - p.sx, p.y - p.sy) > 12 || now - p.t > 400) { lastTap = null; return; }
+    if (lastTap && now - lastTap.t < 380 && Math.hypot(p.x - lastTap.x, p.y - lastTap.y) < 36) { lastTap = null; toPlay(...toWorld(p.x, p.y)); return; }
+    lastTap = { x: p.x, y: p.y, t: now };
+  };
   cv.addEventListener('pointerup', end);
   cv.addEventListener('pointercancel', end);
-  cv.addEventListener('dblclick', (e) => { const [x, y] = toWorld(...at(e)); toPlay(x, y); });
+  cv.addEventListener('dblclick', (e) => e.preventDefault()); // (the double tap / click above: never the browser's own)
 
   function drawMap() {
     const m = mini();
@@ -139,14 +215,20 @@ export function installSimUI(game) {
     const btns = list.map((s) => `<button data-sp="${s}" class="${s === S.speed ? 'on' : ''}${s > PLAY_MAX ? ' fast' : ''}" ${why(s) ? `disabled title="${esc(why(s))}"` : ''}>${s}x</button>`).join('');
     const who = p.ghost ? `<span class="sb-who">Espectador</span>` : `<span class="sb-who">Você é ${esc(S.body?.full || S.body?.name || '')} · ${esc(S.body?.role || '')} nv ${S.body?.level || p.level}</span><button class="sb-x" data-a="leave">Sair do corpo</button>`;
     const others = any ? `<span class="sb-d">${any} num corpo</span>` : '';
-    bar.innerHTML = `<span class="sb-t">SIMULAÇÃO</span><span class="sb-d">${esc(game.env.clockString?.() || '')}</span><span class="sb-sp">${btns}</span>${who}${others}`;
+    const toMap = map ? '' : `<button class="sb-map" data-a="map">Mapa</button>`;
+    bar.innerHTML = `<span class="sb-t">SIMULAÇÃO</span><span class="sb-d">${esc(game.env.clockString?.() || '')}</span>${toMap}<span class="sb-sp">${btns}</span>${who}${others}`;
     bar.querySelectorAll('[data-sp]').forEach((b) => b.addEventListener('click', () => S.setSpeed(+b.dataset.sp)));
     bar.querySelector('[data-a=leave]')?.addEventListener('click', () => S.leave());
+    bar.querySelector('[data-a=map]')?.addEventListener('click', () => S.setView('map'));
   }
   function renderHint() {
-    const p = game.player, map = S.view === 'map';
-    const t = map ? (S.speed > PLAY_MAX ? `A ${S.speed}x só no mapa · role / arraste para olhar` : 'Role para aproximar até a visão do jogo · arraste para mover · duplo clique: ir para lá')
-      : p.ghost ? 'Espectador · WASD voa · clique numa pessoa (morador, guarda, soldado, saqueador) para possuí-la · role para longe: mapa' : '';
+    const p = game.player, map = S.view === 'map', tch = touchy();
+    const t = map
+      ? (S.speed > PLAY_MAX ? (tch ? `A ${S.speed}x só no mapa · pince ou + / − para aproximar · arraste para mover` : `A ${S.speed}x só no mapa · role / arraste para olhar`)
+        : tch ? 'Pince ou + para aproximar até a visão do jogo · arraste para mover · toque duas vezes: ir para lá'
+          : 'Role ou + para aproximar até a visão do jogo · arraste para mover · duplo clique: ir para lá')
+      : p.ghost ? (tch ? 'Espectador · o joystick voa · toque numa pessoa para possuí-la · pince para longe ou Mapa: o mapa'
+        : 'Espectador · WASD voa · clique numa pessoa (morador, guarda, soldado, saqueador) para possuí-la · role para longe ou Mapa: o mapa') : '';
     if (t === hintKey) return;
     hintKey = t;
     hint.textContent = t;
