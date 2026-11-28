@@ -27,7 +27,25 @@ export const WAR = {
   morale: { start: 100, perLoss: 1.1, outnumbered: 18, general: 30, rally: 14, rallyEvery: 9, rout: 26, routSiege: 22, rallyDecay: 0.98, foeGen: 8, foeGenT: 20 },
   // a field battle: how far apart the lines deploy, when the archers loose, when the infantry charges (campOff: a battle
   // about a siege — the besiegers' line forms this far before their camp's middle, its rear clear of the tents)
-  battle: { gap: 34, volley: 24, charge: 11, lineW: 1.15, rowD: 1.25, endT: 14, maxT: 600, campOff: 14 },
+  battle: { gap: 34, volley: 24, charge: 11, lineW: 1.15, rowD: 1.25, endT: 14, maxT: 600, campOff: 14,
+    // the ground commander (docs/ref/ARMY-AI-PLAN.md C.11, M7 — every army, debug and skirmish force; off with
+    // content/war.js WAR.cmd.on): the stance every stanceEvery s (hold: the line stands, its archers loose at their range —
+    // a side whose row hint is 'd' and r ≥ holdR, or one with many more archers, e ≥ archK; attack: r ≥ attackR or else);
+    // both holding holdMax s: the stronger attacks · the volley: an attacking side with e ≥ 1 stops volley tiles from the
+    // other's line, its archers step volleyFront ahead and loose for volleyT s (or until the other moves volleyMove), then
+    // the charge · the clash: the line presses at press t/s until the anchors are near apart — the infantry keep their
+    // slots (slotEng, slotLeash; spears spearEng for the throw), the formation from the living (the rear fills the gaps);
+    // the two middles within blobR for blobT s: hunt (huntEng) · sections (≥ secMin infantry): the left, the centre and the
+    // right (secSide of the columns each wing), a reserve (reserve share, ≥ reserveMin) reserveBack behind; a section's
+    // morale = the force's − secK × (its loss % − the line's): below secWaver it wavers (does not press, slots jitter ± jitter),
+    // the reserve commits once (a wavering section; after commitT s of clash an enemy section below secLow; after commitC s
+    // the centre); the sections, once made (before the clash), last until fewer than secOff infantry stand · a stance holds
+    // stanceDwell s before it changes again (leaving the attack ends the volley) · the pursuit: wonT s, the archers at their range
+    stanceEvery: 2, stanceDwell: 8, holdR: 0.6, attackR: 1.2, archK: 1.4, holdMax: 25,
+    volleyT: 15, volleyMove: 3, volleyFront: 7.5,
+    press: 0.4, near: 2.5, slotEng: 5, slotLeash: 6, spearEng: 8, blobR: 3, blobT: 30, huntEng: 12,
+    secMin: 24, secOff: 12, secSide: 0.25, reserve: 0.2, reserveMin: 4, reserveBack: 10, secK: 1.2, secWaver: 45, jitter: 0.3, secLow: 40, commitT: 25, commitC: 60,
+    wonT: 10 },
   // the siege (game/siegeAI.js): the camp out of the defenders' reach (+ pad), build time (× the building's time), the
   // trebuchet's distance to its target, how long it may last, the losses that make it give up, the capture
   siege: {
@@ -84,6 +102,13 @@ export const CRIES = {
   breach: ['Uma brecha na muralha! Avante!', 'A muralha cedeu! Para dentro!'],
   gate: ['O portão caiu! Para dentro!', 'O portão cedeu!'],
   tower: ['A rampa desceu! Para a muralha!', 'Subam! Tomem o adarve!'],
+  // the ground commander (game/warfare.js, M7): the line holds, the volley, the advance, the reserve, a wing that wavers
+  hold: ['Segurem a linha!'],
+  volley: ['Arqueiros, disparem!'],
+  advance: ['Avançar!'],
+  reserve: ['Reservas, avante!'],
+  waverL: ['A ala esquerda vacila!'],
+  waverR: ['A ala direita vacila!'],
 };
 
 // ---------- the war camp pieces (content/buildings.js war_tent / war_banner; never built by players) ----------
