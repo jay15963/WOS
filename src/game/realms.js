@@ -43,6 +43,11 @@
 // threatened place keeps its men out of every raise: keepOf); an ally relieves when the owner cannot; a commander's siege
 // answers a relief coming within reliefEta hours (besiegerThink: stand, storm now, or lift); two columns of a kingdom on one
 // goal join in the field (fieldMerge).
+// M8 (C.10, WAR.cmd.strategy): every war has a goal for each side (the rel row's ga / gb — realm.rel, realm.goal); a kingdom
+// declares only with a goal in reach and the power for it (declareWar: Q ≥ declareRatio, homeRatio with a players'
+// kingdom); its plan's offence (kingdomOffend) keeps a budget of campaigns across its wars, the most favourable first, the
+// targets by their worth to the war (offendWar); the daily peace counts the goals, a hopeless side, a stale war
+// (peaceChance), and the truce is longer after places changed hands (capturesBetween: the war's tally of places taken on the rel row).
 
 import { WAR, capOf, powerOf, watchOf, wallKind } from './content/war.js';
 import { realmsState, ownerOf, ownerAt, relKey, armyRow, siegeIndex, homeArmy } from './mut/realms.js';
@@ -327,7 +332,7 @@ export function newsText(game, row) {
   const [, , , type, a, b, sid, x] = row, A = K_NAME(game, a), B = K_NAME(game, b), S = realm.settlements[sid];
   const sn = S ? S.name : '';
   switch (type) {
-    case 'war': return `O Reino de ${A} declarou guerra ao Reino de ${B}`;
+    case 'war': return `O Reino de ${A} declarou guerra ao Reino de ${B}${sn ? ` (quer tomar ${sn})` : ''}`; // (M8: the declarer's war goal)
     case 'peace': return `O Reino de ${A} e o Reino de ${B} assinaram a paz${x ? ` (trégua até o dia ${x})` : ''}`;
     case 'ally': return `O Reino de ${A} e o Reino de ${B} fizeram uma aliança`;
     case 'break': return `Acabou a aliança entre o Reino de ${A} e o Reino de ${B}`;
@@ -356,7 +361,7 @@ export function installRealms(game) {
     rel: (a, b) => relOf(game, a, b), // (§12: 'self' | 'ally' | 'neutral' | 'war')
     relOf: (a, b) => relOf(game, a, b),
     atWar: (a, b) => atWar(game, a, b),
-    relInfo: (a, b) => { const r = R.rels.get(relKey(a, b)); return { rel: relOf(game, a, b), r: r?.r || 'neutral', since: r?.since ?? -1, until: r?.until || 0, by: r?.by ?? -1, wa: a < b ? r?.wa | 0 : r?.wb | 0, wb: a < b ? r?.wb | 0 : r?.wa | 0, tension: R.tens.get(relKey(a, b)) ?? null, past: R.past.get(relKey(a, b)) || 0, reach: canReach(realmOf(game), a, b) }; },
+    relInfo: (a, b) => { const r = R.rels.get(relKey(a, b)); return { rel: relOf(game, a, b), r: r?.r || 'neutral', since: r?.since ?? -1, until: r?.until || 0, by: r?.by ?? -1, wa: a < b ? r?.wa | 0 : r?.wb | 0, wb: a < b ? r?.wb | 0 : r?.wa | 0, tension: R.tens.get(relKey(a, b)) ?? null, past: R.past.get(relKey(a, b)) || 0, reach: canReach(realmOf(game), a, b), ga: (a < b ? r?.ga : r?.gb) ?? -1, gb: (a < b ? r?.gb : r?.ga) ?? -1 }; }, // (M8: ga = the place a wants of b, gb = the one b wants of a — the war's goals)
     owner: (sid) => ownerOf(game, sid),
     ownerAt: (x, y) => ownerAt(game, x, y),
     alive: (k) => !!realmOf(game)?.kingdoms[k] && !fallen(game, k),
@@ -1876,7 +1881,7 @@ function liveCheck(game, t) {
 
 // ---------- host: campaign plans ----------
 function plan(game, t) {
-  const R = game.realms, realm = realmOf(game), H = R.H, hr = HOURLEN(game), defended = new Set();
+  const R = game.realms, realm = realmOf(game), H = R.H, hr = HOURLEN(game), defended = new Set(), offended = new Set();
   for (const [key, r] of [...R.rels]) {
     if (r.r !== 'war') continue;
     const [x, y] = key.split('.').map(Number);
@@ -1887,8 +1892,14 @@ function plan(game, t) {
       if (t < at) continue;
       H.planAt.set(s + '>' + e, t + WAR.planEvery * hr * (0.8 + 0.4 * h01(s, e, Math.floor(t))));
       // (the commanders on — M6, C.9: the kingdom's defence first, once a plan: reliefs sized to win, blocks, holds)
-      if (WAR.cmd.on !== false) { if (!defended.has(s)) { defended.add(s); kingdomDefend(game, s, t); } }
-      // relief: a place of ours besieged by them (live too: a siege played near the players is relieved like any other)
+      //  (M8, C.10: then its offence, once a plan, across all its wars — the goals, the budget, the best targets; the
+      //  strategy off: the old attack below, the defence still kingdomDefend's)
+      if (WAR.cmd.on !== false) {
+        if (!defended.has(s)) { defended.add(s); kingdomDefend(game, s, t); }
+        if (strategyOn()) { if (!offended.has(s)) { offended.add(s); kingdomOffend(game, s, t); } continue; }
+      }
+      // relief (the commanders off only): a place of ours besieged by them (live too: a siege played near the players is
+      // relieved like any other)
       else for (const A of siegeIndex(game).values()) {
         if (A.k !== e || ownerOf(game, A.target) !== s) continue;
         if ([...R.armies.values()].some((q) => q.k === s && q.mission === 'relief' && q.target === A.target)) continue;
@@ -1920,7 +1931,8 @@ function plan(game, t) {
 // × the defence (o.fixed: the need given — dbg.attack) counted with the starting morale, the muster keeps it as nd and leaves
 // only with it (simStep); its contingents are the places nearest the muster by road
 function sendForce(game, k, T, need, mission, news, t, o = {}) {
-  const realm = realmOf(game), D = dijkstra(realm, [T], WAR.muster, passFor(game, k)), sT = realm.settlements[T];
+  const far = mission === 'attack' && strategyOn() ? WAR.maxRoute : WAR.muster; // (M8: an offence's pool goes as far as its targets — one limit)
+  const realm = realmOf(game), D = dijkstra(realm, [T], far, passFor(game, k)), sT = realm.settlements[T];
   const cm = WAR.cmd.on !== false, mf = cm ? morF(WAR.cmd.mor.start) : 1, pk = (n, lv) => powerOf(n, lv) * mf;
   if (cm && mission === 'attack' && !o.fixed) need = WAR.cmd.takeK / boldOf(game, k) * defenseOf(game, T).pow;
   const pool = [], byRoad = placesOf(game, k).some((q) => q.id !== T && D.dist[q.id] < Infinity), thr = cm ? threatOf(game, k, t) : null; // (M6: a threatened place keeps more)
@@ -1929,7 +1941,7 @@ function sendForce(game, k, T, need, mission, news, t, o = {}) {
     // by road from the places within the muster distance; with no road to the target at all, across country from the
     // nearest places of the same land mass
     const d = D.dist[q.id] < Infinity ? D.dist[q.id] : byRoad ? Infinity : Math.hypot(game.world.dx(q.x, sT.x), q.y - sT.y) * WAR.overlandK;
-    if (!(d <= (byRoad ? WAR.muster : WAR.overland * WAR.overlandK))) continue;
+    if (!(d <= (byRoad ? far : WAR.overland * WAR.overlandK))) continue;
     const g = homeOf(game, q.id);
     if (!g) continue;
     const keep = keepOf(q, thr), n = g.n - keep;
@@ -1966,6 +1978,169 @@ function crowDist(game, sids, q) {
   let d = Infinity;
   for (const id of sids) { const s = S[id]; if (realmOf(game).kingdoms[s.k].comp !== realmOf(game).kingdoms[q.k].comp) continue; d = Math.min(d, Math.hypot(game.world.dx(s.x, q.x), s.y - q.y)); }
   return d;
+}
+
+// ---------- host: the kingdoms' strategy (docs/ref/ARMY-AI-PLAN.md C.10, M8 — behind WAR.cmd.strategy) ----------
+// every war has a goal for each side (the rel row's ga / gb: the place it wants); the offence keeps a budget of campaigns
+// across the wars, the most favourable war first, and picks its targets by what they are worth to the war; a war is
+// declared only with a goal in reach and the power for it; the peace comes sooner once a goal is held or the war is
+// hopeless, and the truce is longer after places changed hands
+const strategyOn = () => WAR.cmd.on !== false && WAR.cmd.strategy !== false;
+// kingdom k's goal in its war with e (−1: none)
+function goalOf(game, k, e) { const r = game.realms.rels.get(relKey(k, e)); return r ? ((k < e ? r.ga : r.gb) ?? -1) : -1; }
+// the roads out of kingdom k's places (≤ maxRoute, never through a place of its enemies)
+function reachOf(game, k) { const mine = placesOf(game, k).map((q) => q.id); return mine.length ? { mine, D: dijkstra(realmOf(game), mine, WAR.maxRoute, passFor(game, k)) } : null; }
+// how far place q is from those places: by road, else across country (the same land mass, ≤ WAR.overland) — else Infinity
+function reachTo(game, rc, q) {
+  const d = rc.D.dist[q.id];
+  if (d < Infinity) return d;
+  const c = crowDist(game, rc.mine, q) * WAR.overlandK;
+  return c <= WAR.overland * WAR.overlandK ? c : Infinity;
+}
+// what place q is worth to kingdom k in its war (C.2): its kind, a capital, k's of old, k's war goal
+const warValue = (game, k, q, goal) => placeValue({ kind: q.kind, capital: realmOf(game).kingdoms[q.k]?.capital === q.id, own: q.k === k, goal: q.id === goal });
+// the aggressor's goal (C.10): the place of e in reach worth most to k for its road — value / (1 + road / 800); −1: none
+function pickGoal(game, k, e, rc = reachOf(game, k)) {
+  if (!rc) return -1;
+  const seed = seedOf(game);
+  let best = -1, bs = -Infinity, bh = Infinity;
+  for (const q of placesOf(game, e)) {
+    const d = reachTo(game, rc, q);
+    if (!(d < Infinity)) continue;
+    const s = warValue(game, k, q, -1) / (1 + d / 800), h = hc01(seed, k, q.id);
+    if (s > bs + 1e-9 || (Math.abs(s - bs) <= 1e-9 && h < bh)) { best = q.id; bs = s; bh = h; }
+  }
+  return best;
+}
+// the victim's goal: a place of its own the aggressor took (the nearest its capital), else the aggressor's place nearest
+// its capital
+function victimGoal(game, vs, by) {
+  const realm = realmOf(game), K = realm.kingdoms[vs], c = capitalOf(game, vs) || realm.settlements[K.capital];
+  const d = (q) => crowD(game, q.x, q.y, c.x, c.y), theirs = placesOf(game, by).filter((q) => realm.kingdoms[q.k].comp === K.comp);
+  const lost = theirs.filter((q) => q.k === vs), L = lost.length ? lost : theirs;
+  return L.length ? L.reduce((a, q) => (d(q) < d(a) - 1e-9 || (Math.abs(d(q) - d(a)) <= 1e-9 && q.id < a.id) ? q : a)).id : -1;
+}
+// Q of a declaration (C.10): the aggressor's power against the victim's and its allies' that can reach the aggressor
+function declareQ(game, by, vs, P = (k) => strength(game, k)) {
+  const realm = realmOf(game);
+  let d = P(vs);
+  for (const x of alliesOf(game, vs)) if (x !== by && !fallen(game, x) && canReach(realm, x, by)) d += P(x);
+  return d > 0 ? P(by) / d : Infinity;
+}
+// a declaration of war by `by` on `vs` (dayTick, dbg.declare): the strategy on — only with a goal in reach and
+// Q ≥ declareRatio (homeRatio with a players' kingdom in the pair); the victim's allies join it (a defensive pact). True
+// when declared
+function declareWar(game, by, vs, day, o = {}) {
+  const R = game.realms, realm = realmOf(game), net = game.net, C = WAR.cmd, P = o.P || ((k) => strength(game, k));
+  let ga = -1, gb = -1;
+  if (strategyOn()) {
+    ga = pickGoal(game, by, vs);
+    if (ga < 0) { R.H.stats.noGoal = (R.H.stats.noGoal || 0) + 1; return false; } // (nothing of theirs in reach: no war)
+    if (declareQ(game, by, vs, P) < (o.home ? C.homeRatio : C.declareRatio)) { R.H.stats.noRatio = (R.H.stats.noRatio || 0) + 1; return false; }
+    gb = victimGoal(game, vs, by);
+  }
+  net.emit('realm.rel', { a: by, b: vs, rel: 'war', by, why: 'declare', ...(strategyOn() ? { ga, gb } : {}) });
+  // a defensive pact: the victim's allies join against the aggressor
+  for (const x of alliesOf(game, vs)) {
+    if (x === by || R.rels.get(relKey(x, by)) || !canReach(realm, x, by) || inGrace(game, x, day) || warsOf(game, x) >= WAR.maxWarsPer) continue;
+    net.emit('realm.rel', { a: x, b: by, rel: 'war', by: x, why: 'pact', ...(strategyOn() ? { ga: pickGoal(game, x, by), gb: victimGoal(game, by, x) } : {}) });
+  }
+  return true;
+}
+// the places taken between kingdoms a and b in their war (the rel row's tally — la / lb / lc, counted by realm.capture: the
+// news ring keeps only the world's last WAR.news events): { n (both ways), lostA (a's taken by b), lostB, last (the day of
+// the last one, −1) }
+function capturesBetween(game, a, b) {
+  const r = game.realms.rels.get(relKey(a, b));
+  if (!r || r.r !== 'war') return { n: 0, lostA: 0, lostB: 0, last: -1 };
+  const lostA = (a < b ? r.la : r.lb) | 0, lostB = (a < b ? r.lb : r.la) | 0;
+  return { n: lostA + lostB, lostA, lostB, last: r.lc ?? -1 };
+}
+// the chance of peace a day of the war a × b (C.10): the weariness above peaceAt, + a side holding its goal, + a hopeless
+// side (under half the other's power, a place lost in this war), + a stale war (≥ 12 days, no place taken in 6)
+function peaceChance(game, a, b, r, day, P) {
+  const C = WAR.cmd, wmax = Math.max(r.wa, r.wb), cap = capturesBetween(game, a, b), ga = goalOf(game, a, b), gb = goalOf(game, b, a);
+  let p = Math.max(0, (wmax - WAR.peaceAt) * WAR.peaceP);
+  if ((ga >= 0 && ownerOf(game, ga) === a) || (gb >= 0 && ownerOf(game, gb) === b)) p += C.goalPeace;
+  if ((P(a) < 0.5 * P(b) && cap.lostA >= 1) || (P(b) < 0.5 * P(a) && cap.lostB >= 1)) p += C.hopelessPeace;
+  if (day - r.since >= 12 && !(cap.last >= day - 6)) p += C.stalePeace;
+  return { p, cap: cap.n };
+}
+// kingdom k's offence (C.10; its plan, after its defence — dbg.offend): the war goals re-aimed where lost or out of reach;
+// nothing while a place of its own is in grave danger (sev ≥ 1) with nobody answering; a budget of take campaigns
+// (1 + one per perCampaign soldiers to spare, ≤ offMax) across its wars, the most favourable war first (its power against
+// the enemy's), one campaign a war at a time (a siege of ours stuck below startK lets one more go to it: a reinforcement)
+function kingdomOffend(game, k, t) {
+  const C = WAR.cmd, R = game.realms, realm = realmOf(game), H = R.H;
+  if (!strategyOn() || fallen(game, k)) return 0;
+  const foes = enemiesOf(game, k).filter((e) => !fallen(game, e));
+  const rc = foes.length ? reachOf(game, k) : null;
+  if (!rc) return 0;
+  // the goals: one a war (a goal held stays — the peace counts it; one taken by another kingdom or out of reach re-aims)
+  for (const e of foes) {
+    const g = goalOf(game, k, e), o = g >= 0 ? ownerOf(game, g) : -1;
+    if (o === k || (o === e && reachTo(game, rc, realm.settlements[g]) < Infinity)) continue;
+    const ng = pickGoal(game, k, e, rc);
+    if (ng !== g) game.net.emit('realm.goal', { a: k, b: e, ga: ng });
+  }
+  // the defence first: a place of ours in grave danger with nobody coming to it — no offence now
+  const thr = threatOf(game, k, t);
+  for (const [sid, o] of thr) {
+    if (ownerOf(game, sid) !== k || o.th < WAR.force * defenseOf(game, sid).pow) continue;
+    if (![...R.armies.values()].some((q) => q.k === k && q.state !== 'retreat' && q.state !== 'home' && (q.mission === 'defend' || q.mission === 'relief') && (q.gs === sid || q.target === sid))) { H.stats.offHeld = (H.stats.offHeld || 0) + 1; return 0; }
+  }
+  // the budget
+  let spare = 0, spareP = 0;
+  for (const q of placesOf(game, k)) {
+    if (siegeIndex(game).has(q.id)) continue;
+    const g = homeOf(game, q.id), n = g ? g.n - keepOf(q, thr) : 0;
+    if (n > 0) { spare += n; spareP += powerOf(n, g.lv); }
+  }
+  const budget = Math.min(C.offMax, 1 + Math.floor(spare / C.perCampaign)), bold = boldOf(game, k);
+  const going = (q, e) => q.k === k && q.mission === 'attack' && q.state !== 'retreat' && q.state !== 'home' && q.target >= 0 && (e == null ? foes.includes(ownerOf(game, q.target)) : ownerOf(game, q.target) === e);
+  const stuck = (q) => q.state === 'siege' && sigmaOf(game, q, q.target) < C.startK / bold;
+  let act = 0;
+  for (const q of R.armies.values()) if (going(q)) act++;
+  if (act >= budget) return 0;
+  // the wars, the most favourable first
+  const Pk = strength(game, k), order = foes.map((e) => [Pk / Math.max(1e-6, strength(game, e)), e]).sort((p, q) => q[0] - p[0] || p[1] - q[1]);
+  let sent = 0;
+  for (const [, e] of order) {
+    if (act >= budget) break;
+    const mine = [...R.armies.values()].filter((q) => going(q, e));
+    if (mine.some((q) => !stuck(q))) continue; // (one campaign a war at a time)
+    if (offendWar(game, k, e, t, rc, spareP, mine.find(stuck) || null)) { act++; sent++; }
+  }
+  return sent;
+}
+// one campaign of kingdom k in its war with e: the targets by S(q) = value + 2 · [its goal] + [on the way to the goal] −
+// road / 500 − defence / what k has to spare; the need takeK / boldness × the defence + supK × the enemy's support there
+// (o: a siege of ours stuck there — only its place, the need less what besieges it)
+function offendWar(game, k, e, t, rc, spareP, stuckAt = null) {
+  const C = WAR.cmd, realm = realmOf(game), seed = seedOf(game), bold = boldOf(game, k), goal = goalOf(game, k, e);
+  const gS = goal >= 0 && ownerOf(game, goal) === e ? realm.settlements[goal] : null;
+  const Dg = gS ? dijkstra(realm, [goal], WAR.maxRoute * 1.5, passFor(game, k)) : null;
+  let front = Infinity;
+  if (Dg) for (const id of rc.mine) front = Math.min(front, Dg.dist[id]);
+  const cand = [];
+  for (const q of realm.settlements) {
+    if (ownerOf(game, q.id) !== e) continue;
+    const sg = siegeIndex(game).get(q.id);
+    if (stuckAt ? q.id !== stuckAt.target : sg) continue; // (besieged: by others — no; by us — only stuck, to reinforce it)
+    const road = reachTo(game, rc, q);
+    if (!(road < Infinity) || (rc.D.dist[q.id] < Infinity && road > WAR.maxRoute)) continue;
+    const def = defenseOf(game, q.id).pow;
+    const S = warValue(game, k, q, goal) + (q.id === goal ? 2 : 0) + (Dg && front < Infinity && Dg.dist[q.id] < 0.6 * front ? 1 : 0) - road / 500 - def / Math.max(1, spareP);
+    cand.push([S, hc01(seed, k, q.id), q.id, def]);
+  }
+  cand.sort((p, q) => q[0] - p[0] || p[1] - q[1] || p[2] - q[2]);
+  for (const [, , T, def] of cand.slice(0, 5)) {
+    const s = realm.settlements[T];
+    let need = C.takeK / bold * def + C.supK * supportOf(game, e, k, s.x, s.y, new Set(), t);
+    if (stuckAt) need = Math.max(WAR.minArmy, need - powerNow(stuckAt));
+    if (sendForce(game, k, T, need, 'attack', ['march', k, e, T, 0], t, { fixed: true })) return true;
+  }
+  return false;
 }
 
 // ---------- host: the daily diplomacy ----------
@@ -2043,6 +2218,11 @@ function dayTick(game, day, mult) {
   for (const [key, r] of [...R.rels]) {
     if (r.r !== 'war') continue;
     const [a, b] = key.split('.').map(Number), wmax = Math.max(r.wa, r.wb);
+    if (strategyOn()) { // (M8, C.10: the goals, a hopeless side, a stale war — and a longer truce after places changed hands)
+      const { p, cap } = peaceChance(game, a, b, r, day, P);
+      if (p > 0 && roll() < p) net.emit('realm.rel', { a, b, rel: 'truce', until: day + WAR.truceDays + 2 * cap, why: 'peace' });
+      continue;
+    }
     let p = wmax > WAR.peaceAt ? (wmax - WAR.peaceAt) * WAR.peaceP : 0;
     if (day - r.since >= 10) p += 0.15;
     if (p > 0 && roll() < p) net.emit('realm.rel', { a, b, rel: 'truce', until: day + WAR.truceDays, why: 'peace' });
@@ -2067,12 +2247,7 @@ function dayTick(game, day, mult) {
     if (warsOf(game, a) >= WAR.maxWarsPer || warsOf(game, b) >= WAR.maxWarsPer) continue;
     if (roll() >= Math.min(0.6, (t - at) * WAR.declareP * (hm ? 2 : 1))) continue;
     const by = P(a) >= P(b) ? a : b, vs = by === a ? b : a;
-    net.emit('realm.rel', { a: by, b: vs, rel: 'war', by, why: 'declare' });
-    // a defensive pact: the victim's allies join against the aggressor
-    for (const x of alliesOf(game, vs)) {
-      if (x === by || R.rels.get(relKey(x, by)) || !canReach(realm, x, by) || inGrace(game, x, day) || warsOf(game, x) >= WAR.maxWarsPer) continue;
-      net.emit('realm.rel', { a: x, b: by, rel: 'war', by: x, why: 'pact' });
-    }
+    declareWar(game, by, vs, day, { home: hm, P }); // (M8: only with a goal in reach and the power for it — else the next pair)
   }
 }
 
@@ -2292,6 +2467,15 @@ function makeDebug(game) {
     // M6: a kingdom's defence now (C.9: reliefs, blocks, holds) · its threat map [[sid, Th, sev]] (severity descending) · the
     // relief a siege's place needs · where a block would camp before place sid against army id
     kthink: (k) => kingdomDefend(game, k, game.worldTime),
+    // M8: a declaration of war by k on e now by the real path (the goal in reach, Q — not the tension, the caps or the dice:
+    // true when declared) · Q of that declaration · the goal k would pick in a war with e (−1: none in reach) · k's offence
+    // now (the campaigns it sent) · the chance of peace of a war today · the players' kingdoms (R.k0, the members')
+    declare: (k, e) => { const h = homeKingdoms(game); return !atWar(game, k, e) && !!realmOf(game)?.kingdoms[e] && canReach(realmOf(game), k, e) && declareWar(game, k, e, game.env.dayIndex | 0, { home: h.has(k) || h.has(e) }); },
+    declareQ: (k, e) => declareQ(game, k, e),
+    warGoal: (k, e) => pickGoal(game, k, e),
+    offend: (k) => kingdomOffend(game, k, game.worldTime),
+    peaceChance: (a, b) => { const r = R().rels.get(relKey(a, b)); return r?.r === 'war' ? peaceChance(game, Math.min(a, b), Math.max(a, b), r, game.env.dayIndex | 0, (k) => strength(game, k)) : null; },
+    home: () => [...homeKingdoms(game)],
     threat: (k) => [...threatOf(game, k, game.worldTime)].map(([sid, o]) => [sid, r2(o.th), r2(o.th / (WAR.force * defenseOf(game, sid).pow))]).sort((p, q) => q[2] - p[2] || p[0] - q[0]),
     needRelief: (sid) => { const S = siegeIndex(game).get(sid); return S ? needRelief(game, sid, S, game.worldTime) : 0; },
     holdPoint: (sid, id) => { const E = R().armies.get(id), s = realmOf(game).settlements[sid], st = E && s ? enemyStop(game, E, sid, game.worldTime) : null; return st ? holdAt(game, s, st.p) : null; },

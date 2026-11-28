@@ -100,7 +100,7 @@ Every field has a default, so old saves load. Digest and save follow automatical
 - **mission whitelist** (:78): add `'defend'`.
 - **phase** (free str ≤ 16): new values `halt`, `wait`, `hold`.
 - **STATES:** unchanged.
-- **War rows (`R.rels`, M8):** append optional `ga`, `gb` (the war-goal sid for the lower-id and the higher-id kingdom, default −1).
+- **War rows (`R.rels`, M8):** append optional `ga`, `gb` (the war-goal sid for the lower-id and the higher-id kingdom, default −1); then `la`, `lb`, `lc` (the places each lost to the other in this war and the day of the last capture, counted by `realm.capture`; defaults 0, 0, −1).
   - `realm.rel` with `rel: 'war'` accepts `ga`/`gb`.
   - New op `realm.goal {a, b, ga, gb}`.
   - Nothing is counted inside an applier. Places taken during the war are counted by the host from replicated `capture` news when the truce is computed.

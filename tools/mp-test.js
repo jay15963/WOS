@@ -16487,6 +16487,398 @@ def('GC8', {
   await t.checkDigest(H, G);
 });
 
+// =====================================================================================================
+// KS — the kingdoms' strategy (docs/ref/ARMY-AI-PLAN.md M8, WAR.cmd.strategy on): every war has a goal for each side
+// (the rel row's ga / gb: realm.rel, realm.goal), a kingdom declares only with a goal in reach and the power for it, its
+// offence keeps a budget of campaigns across its wars, the peace comes sooner once a goal is held, the truce is longer
+// after places changed hands. By numbers only (Valadestra × Rabelonia, ~2 500 tiles from the players: wrQuiet)
+// =====================================================================================================
+// a quiet start (wrQuiet); the garrisons, the owners of the places and the start kingdom a scenario changes come back
+async function ksQuiet(t, H, G) {
+  const RH = RZ(H);
+  await wrQuiet(t, H, G);
+  const gar0 = new Map([...RH.armies.values()].filter((a) => a.state === 'home').map((a) => [a.home, a.n]));
+  const own0 = new Map(realmOf(H).settlements.map((s) => [s.id, RH.owner(s.id)])), k00 = RH.k0;
+  t.defer(() => {
+    const R = RZ(H);
+    R.dbg.stop(true); R.dbg.freeze(false); R.H.planOnly = null;
+    for (const f of [H, G]) if (RZ(f).k0 !== k00) RZ(f).k0 = k00;
+    for (const [key] of [...R.rels]) { const [a, b] = key.split('.').map(Number); H.game.net.emit('realm.rel', { a, b, rel: 'neutral', quiet: 1 }); }
+    for (const a of fieldOn(H)) H.game.net.emit('realm.army', { del: a.id });
+    for (const [sid, k] of own0) if (R.owner(sid) !== k && R.alive(k)) R.dbg.capture(sid, k);
+    const back = [...gar0].filter(([sid, n]) => R.armies.get('g' + sid)?.n !== n);
+    for (let i = 0; i < back.length; i += 40) H.game.net.emit('realm.army', { gar: back.slice(i, i + 40) });
+    H.game.net.flush();
+  });
+  return RH;
+}
+// kingdom k's power as the realms count it (game/realms.js strength: every army of k, its garrisons too)
+const ksPow = (H, MH, k) => { let p = 0; for (const a of RZ(H).armies.values()) if (a.k === k) p += MH.war.powerOf(a.n, a.lv); return p; };
+// the places of kingdom k
+const ksPlaces = (H, k) => realmOf(H).settlements.filter((s) => RZ(H).owner(s.id) === k);
+// the diplomacy of today once on the host (dbg.day, the AI's diplomacy on for it only)
+const ksDay = (RH) => { RH.H.noDiplo = false; try { RH.dbg.day(); } finally { RH.H.noDiplo = true; } };
+// the world's calm first day over (inGrace: no war is declared on it)
+async function ksAfterGrace(t, H, G) {
+  const RH = RZ(H);
+  if (!RH.inGrace(VAL)) return;
+  skipDays(H, 1);
+  await t.waitFor(() => !RH.inGrace(VAL) && !RZ(G).inGrace(VAL), 3000 + RT(), 'the world\'s calm first day over on both', () => `day ${H.game.env.dayIndex} · first ${RH.day0}`);
+}
+
+def('KS1', {
+  title: 'KS: a war is declared with a goal — the place the aggressor wants, of the enemy and in reach; a goal taken by another kingdom is re-aimed (realm.goal); a pair with nothing in reach never declares (plan KS1)',
+  src: 'village', timeout: 150000,
+  expected: 'From a quiet world: dbg.declare(k, e) (the real declaration: the goal, Q — not the tension or the dice) between Valadestra and Rabelonia (the stronger declares): true; on both peers relInfo(k, e).ga is a place of e that a place of k reaches (dbg.route) — the one dbg.warGoal named — and gb (the victim\'s goal) a place of k; relInfo(e, k) the mirror; the news "declarou guerra … (quer tomar …)". The goal taken by a third kingdom: k\'s offence (dbg.offend, its plan) re-aims it with realm.goal to another place of e, seen on the guest. With the roads made too short for anything (WAR.maxRoute / overland 5 tiles): dbg.warGoal −1 and dbg.declare false — no war on either peer; five days of the daily diplomacy at tension 99 for every pair: no war anywhere (H.stats.noGoal grows); digest equal',
+  api: 'game/realms.js declareWar / pickGoal / victimGoal / kingdomOffend (the goals re-aimed) / dayTick, dbg.declare / warGoal / offend, game/mut/realms.js realm.rel (ga, gb) / realm.goal, game.realms.relInfo (ga, gb), newsText war',
+}, async (t) => {
+  const { H, G, MH } = await pairCtx(t);
+  const RH = await ksQuiet(t, H, G), RG = RZ(G), S = realmOf(H).settlements, W = MH.war.WAR;
+  const [k, e] = RH.dbg.declareQ(VAL, RAB) >= 1 ? [VAL, RAB] : [RAB, VAL];
+  const g0 = RH.dbg.warGoal(k, e), nn0 = RH.nn;
+  t.need(g0 >= 0, `a goal of ${k} in ${e} in reach (warGoal ${g0})`);
+  t.check(RH.dbg.declare(k, e) === true, 'dbg.declare: declared by the real path', `Q ${f2(RH.dbg.declareQ(k, e))}`);
+  H.game.net.flush();
+  await t.waitFor(() => RG.atWar(k, e) && RG.relInfo(k, e).ga === g0, 2000 + RT(), 'the war and its goals on the guest', () => JSON.stringify(RG.relInfo(k, e)));
+  const ri = RH.relInfo(k, e), rj = RG.relInfo(e, k);
+  const via = ksPlaces(H, k).find((q) => RH.dbg.route(q.id, ri.ga));
+  t.check(ri.ga === g0 && RH.owner(ri.ga) === e && via, 'ga: a place of the enemy that a place of the aggressor reaches', `${S[ri.ga]?.name} (${ri.ga}) · from ${via?.name} ${via ? f2(RH.dbg.route(via.id, ri.ga).len) : '-'} tiles`);
+  t.check(ri.gb >= 0 && RH.owner(ri.gb) === k, 'gb: the victim\'s goal, a place of the aggressor', `${S[ri.gb]?.name} (${ri.gb})`);
+  t.check(rj.ga === ri.gb && rj.gb === ri.ga && ri.by === k, 'the mirror on the guest: relInfo(e, k)', JSON.stringify(rj));
+  t.check(dfNews(H, nn0, (r) => r[3] === 'war' && r[4] === k && r[5] === e && r[6] === g0).length === 1, 'the news names the goal', newsOn(H).slice(-3).join(' | '));
+  await t.waitFor(() => newsOn(G).some((x) => x.includes(`(quer tomar ${S[g0].name})`)), 2000 + RT(), `the guest reads "… declarou guerra … (quer tomar ${S[g0].name})"`, () => newsOn(G).slice(-3).join(' | '));
+  // the goal (a village of e, set by realm.goal — a city taken could topple e: realm.fall) taken by a third kingdom: the
+  // plan re-aims it
+  const gv = ksPlaces(H, e).find((q) => q.kind === 'village' && ksPlaces(H, k).some((p) => RH.dbg.route(p.id, q.id)))?.id ?? -1;
+  t.need(gv >= 0, `a village of ${e} in reach of ${k}`);
+  H.game.net.emit('realm.goal', { a: k, b: e, ga: gv }); H.game.net.flush();
+  await t.waitFor(() => RG.relInfo(k, e).ga === gv && RG.relInfo(k, e).gb === ri.gb, 2000 + RT(), 'realm.goal: the goal on the guest (the other side unchanged)', () => JSON.stringify(RG.relInfo(k, e)));
+  const X = realmOf(H).kingdoms.findIndex((K, x) => K && x !== k && x !== e && RH.alive(x) && ksPlaces(H, x).length);
+  RH.dbg.capture(gv, X); H.game.net.flush();
+  t.need(RH.owner(gv) === X && RH.alive(e), `${S[gv].name} taken by kingdom ${X}`);
+  RH.dbg.offend(k); H.game.net.flush();
+  const g1 = RH.relInfo(k, e).ga;
+  t.check(g1 >= 0 && g1 !== gv && RH.owner(g1) === e, 'the goal re-aimed by the plan (realm.goal): another place of the enemy', `${S[gv].name} → ${S[g1]?.name} (${g1}) · warGoal ${RH.dbg.warGoal(k, e)}`);
+  await t.waitFor(() => RG.relInfo(k, e).ga === g1, 2000 + RT(), 'the new goal on the guest', () => JSON.stringify(RG.relInfo(k, e)));
+  await wrQuiet(t, H, G);
+  RH.dbg.capture(gv, e); H.game.net.flush();
+  // nothing in reach: never a war
+  const L0 = { maxRoute: W.maxRoute, overland: W.overland };
+  t.defer(() => Object.assign(W, L0));
+  Object.assign(W, { maxRoute: 5, overland: 5 });
+  t.check(RH.dbg.warGoal(k, e) === -1 && RH.dbg.declare(k, e) === false, 'no place in reach: no goal, no declaration', `warGoal ${RH.dbg.warGoal(k, e)}`);
+  await ksAfterGrace(t, H, G);
+  const ng0 = RH.H.stats.noGoal | 0, keys = RH.dbg.pairs().map((p) => MH.mrealms.relKey(p[0], p[1]));
+  for (let d = 0; d < 5; d++) { H.game.net.emit('realm.day', { day: RH.day, gar: [], tens: keys.map((q) => [q, 99]), weary: [] }); ksDay(RH); H.game.net.flush(); }
+  Object.assign(W, L0);
+  await t.sleep(RT() + 200);
+  const wars = [...RG.rels.values()].filter((r) => r.r === 'war').length + [...RH.rels.values()].filter((r) => r.r === 'war').length;
+  t.check(!wars, 'five days at tension 99, nothing in reach: no war on either peer', `${wars} wars · noGoal +${(RH.H.stats.noGoal | 0) - ng0}`);
+  t.check((RH.H.stats.noGoal | 0) > ng0, 'the declarations were tried and refused for want of a goal', `noGoal +${(RH.H.stats.noGoal | 0) - ng0}`);
+  H.game.net.emit('realm.day', { day: RH.day, gar: [], tens: keys.map((q) => [q, 20]), weary: [] }); H.game.net.flush();
+  await wrQuiet(t, H, G);
+  await t.checkDigest(H, G);
+});
+
+def('KS2', {
+  title: 'KS: the offence budget — a kingdom at war with two enemies sends one campaign a war, at most 1 + spare / 120, the weaker enemy first (plan KS2)',
+  src: 'village', timeout: 150000,
+  expected: 'Valadestra at war (forced) with Rabelonia and a second neighbour X, every Valadestra place emptied but its two front places (toward each enemy), the enemies\' front places weak. 1) Σ spare ≈ 250 (budget 1 + ⌊250 / 120⌋ = 3): dbg.offend sends at most 2 take campaigns (one a war), the first against the weaker enemy (its power the lower: the most favourable war first); a second dbg.offend sends nothing more (one campaign a war at a time). 2) Σ spare ≈ 100 (budget 1): exactly one campaign, against the weaker enemy; digest equal',
+  api: 'game/realms.js kingdomOffend (the budget, the wars by P(k) / P(e)) / offendWar (S(q), the need) / sendForce (the pool by maxRoute)',
+}, async (t) => {
+  const { H, G, MH } = await pairCtx(t);
+  const RH = await ksQuiet(t, H, G), R = realmOf(H), W = MH.war.WAR;
+  // the second enemy: a neighbour of Valadestra with a front place a Valadestra front place reaches by road
+  const fR0 = frontOf(H, VAL, RAB)[0];
+  let X = -1, fX = null;
+  const nb = R.kingdoms[VAL].neighbours, ks = [...nb, ...R.kingdoms.map((K) => K.id).filter((x) => !nb.includes(x))];
+  for (const x of ks) {
+    if (x === RAB || x === VAL || !RH.alive(x) || !RH.relInfo(VAL, x).reach || !ksPlaces(H, x).length) continue;
+    if (RH.dbg.warGoal(VAL, x) < 0) continue; // (a place of x in reach of Valadestra: by road ≤ maxRoute or across country)
+    fX = frontOf(H, VAL, x).find((p) => p.id !== fR0.id);
+    if (fX) { X = x; break; }
+  }
+  t.need(X >= 0, `a second kingdom Valadestra reaches (neighbours ${nb.join(',')})`);
+  const fR = frontOf(H, VAL, RAB).find((p) => p.id !== fX.id);
+  for (const e of [RAB, X]) H.game.net.emit('realm.rel', { a: VAL, b: e, rel: 'war', by: VAL, why: 'debug' });
+  H.game.net.flush();
+  RH.dbg.stop(true);
+  const garFor = (s, spare) => Math.ceil(MH.war.capOf(s) * (W.keep[s.kind] || 0.5)) + Math.round(spare); // (what stays home: ⌈cap × keep⌉ — realms.js keepOf)
+  const setUp = (spare) => {
+    for (const a of fieldOn(H)) H.game.net.emit('realm.army', { del: a.id });
+    const rows = ksPlaces(H, VAL).map((s) => [s.id, s.id === fR.id || s.id === fX.id ? garFor(s, spare / 2) : 0]);
+    for (const e of [RAB, X]) for (const q of frontOf(H, e, VAL).slice(0, 8)) rows.push([q.id, 1]);
+    dfGar(H, rows);
+  };
+  const camps = (n0) => fieldOn(H).filter((a) => a.k === VAL && a.mission === 'attack' && +a.id.slice(1) > n0).sort((p, q) => +p.id.slice(1) - +q.id.slice(1));
+  const weaker = () => (ksPow(H, MH, RAB) <= ksPow(H, MH, X) ? RAB : X);
+  // 1) ≈ 250 to spare
+  setUp(250);
+  const w1 = weaker(), id1 = RH.nid;
+  t.note(`${R.kingdoms[VAL].name} × ${R.kingdoms[RAB].name} (P ${f2(ksPow(H, MH, RAB))}) and × ${R.kingdoms[X].name} (P ${f2(ksPow(H, MH, X))}) · fronts ${fR.name}, ${fX.name}`);
+  const sent = RH.dbg.offend(VAL); H.game.net.flush();
+  const C1 = camps(id1), own1 = C1.map((a) => RH.owner(a.target));
+  t.check(C1.length >= 1 && C1.length <= 2 && sent === C1.length, '≈ 250 to spare: at most 2 take campaigns (one a war)', `${C1.length} sent (offend ${sent}): ${C1.map((a) => `${a.id} n${a.n} → ${R.settlements[a.target].name} (k${RH.owner(a.target)})`).join(', ')}`);
+  t.check(own1[0] === w1, 'the first against the weaker enemy', `first k${own1[0]} · weaker k${w1}`);
+  t.check(new Set(own1).size === own1.length && C1.every((a) => a.cmd === 1 && a.goal === 'take' && a.gs === a.target && a.nd > 0), 'one a war, each a commander\'s with its goal and need', C1.map((a) => cmSt(H, a.id)).join(' | '));
+  const more = RH.dbg.offend(VAL); H.game.net.flush();
+  t.check(!more && camps(id1).length === C1.length, 'a second plan sends nothing more (one campaign a war at a time)', `${more} more`);
+  // 2) ≈ 100 to spare: one campaign
+  setUp(100);
+  const w2 = weaker(), id2 = RH.nid;
+  RH.dbg.offend(VAL); H.game.net.flush();
+  const C2 = camps(id2);
+  t.check(C2.length === 1 && RH.owner(C2[0].target) === w2, '≈ 100 to spare (budget 1): one campaign, against the weaker enemy', `${C2.map((a) => `${a.id} → k${RH.owner(a.target)}`).join(', ') || 'none'} · weaker k${w2}`);
+  await t.sleep(RT() + 200);
+  await wrQuiet(t, H, G);
+  await t.checkDigest(H, G);
+});
+
+def('KS3', {
+  title: 'KS: peace on the goal — the aggressor holding its war goal makes peace within a few days, the truce 2 days longer for the place taken; its armies leave the enemy within 2 hours (plan KS3)',
+  src: 'village', timeout: 180000,
+  expected: 'Valadestra declares on Rabelonia (dbg.declare: its goal ga), Rabelonia\'s garrisons low (under half the other\'s power: a hopeless side once it loses a place); a Valadestra army (cmd 1) marching on another Rabelonia place. dbg.peaceChance before: < goalPeace; dbg.capture(ga, Valadestra): the chance ≥ goalPeace + hopelessPeace, one capture counted (the tally on the rel row). At most 5 dbg.day calls: a truce whose until = that day + truceDays + 2 × 1, the same on the guest; within 2 game hours no cmd army of Valadestra goes for a place of Rabelonia (the march recalled: why \'peace\'); digest equal',
+  api: 'game/realms.js peaceChance (goalPeace, hopelessPeace, stalePeace) / capturesBetween / dayTick (the truce + 2 × captures) / thinkPass (the recall), dbg.peaceChance',
+}, async (t) => {
+  const { H, G, MH } = await pairCtx(t);
+  const RH = await ksQuiet(t, H, G), RG = RZ(G), S = realmOf(H).settlements, C = MH.war.WAR.cmd, W = MH.war.WAR;
+  await ksAfterGrace(t, H, G);
+  dfGar(H, ksPlaces(H, RAB).map((s) => [s.id, 1]));
+  t.need(ksPow(H, MH, RAB) < 0.5 * ksPow(H, MH, VAL), `Rabelonia under half Valadestra's power (${f2(ksPow(H, MH, RAB))} / ${f2(ksPow(H, MH, VAL))})`);
+  t.need(RH.dbg.declare(VAL, RAB), `Valadestra declares on Rabelonia (Q ${f2(RH.dbg.declareQ(VAL, RAB))}, goal ${RH.dbg.warGoal(VAL, RAB)})`);
+  H.game.net.flush();
+  let ga = RH.relInfo(VAL, RAB).ga;
+  const key = MH.mrealms.relKey(VAL, RAB);
+  if (S[ga].kind === 'city') { // (a city taken could topple Rabelonia — realm.fall: the goal made a village of theirs in reach, realm.goal)
+    ga = ksPlaces(H, RAB).find((q) => q.kind === 'village' && frontOf(H, VAL, RAB).slice(0, 6).some((p) => RH.dbg.route(p.id, q.id)))?.id ?? -1;
+    t.need(ga >= 0, 'a Rabelonia village in reach');
+    H.game.net.emit('realm.goal', { a: VAL, b: RAB, ga }); H.game.net.flush();
+  }
+  // a commander's march on another place of theirs (far: still on its way)
+  let a0 = null;
+  for (const p of frontOf(H, VAL, RAB).slice(0, 6)) {
+    const T = frontOf(H, RAB, VAL).slice(0, 12).find((q) => q.id !== ga && RH.dbg.route(p.id, q.id)?.len > 400);
+    if (T) { RH.dbg.garrison(p.id, 300); H.game.net.flush(); a0 = RH.dbg.launch(p.id, T.id, 60, 'attack', { cmd: 1 }); break; }
+  }
+  t.need(a0, 'a Valadestra column on its way to a Rabelonia place');
+  RH.dbg.stop({ think: false });
+  const p0 = RH.dbg.peaceChance(VAL, RAB);
+  t.check(p0 && p0.p < C.goalPeace && p0.cap === 0, 'before: the chance of peace below goalPeace, no place taken', JSON.stringify(p0));
+  RH.dbg.capture(ga, VAL); H.game.net.flush();
+  const p1 = RH.dbg.peaceChance(VAL, RAB);
+  t.check(RH.owner(ga) === VAL && p1.p >= C.goalPeace + C.hopelessPeace - 1e-9 && p1.cap === 1, 'the goal held: + goalPeace, + hopelessPeace (Rabelonia lost a place, under half the power), one capture', `${S[ga].name} · ${JSON.stringify(p1)}`);
+  let dayP = -1, k = 0;
+  for (; k < 5 && dayP < 0; k++) { ksDay(RH); H.game.net.flush(); if (RH.rels.get(key)?.r === 'truce') dayP = H.game.env.dayIndex | 0; }
+  t.check(dayP >= 0, 'a truce within 5 days of diplomacy', `${k} days · ${JSON.stringify(RH.relInfo(VAL, RAB))}`);
+  const want = dayP + W.truceDays + 2;
+  t.check(RH.relInfo(VAL, RAB).until === want, 'the truce: truceDays + 2 × the place taken', `until ${RH.relInfo(VAL, RAB).until} · want ${want}`);
+  await t.waitFor(() => RG.relInfo(VAL, RAB).r === 'truce' && RG.relInfo(VAL, RAB).until === want, 2000 + RT(), 'the same truce on the guest', () => JSON.stringify(RG.relInfo(VAL, RAB)));
+  const bad = () => fieldOn(H).filter((a) => a.k === VAL && a.cmd && a.state !== 'retreat' && a.target >= 0 && RH.owner(a.target) === RAB);
+  for (let h = 0; h < 4 && bad().length; h++) { wrSkip(H, 0.5); await t.sleep(RT() + 200); }
+  t.check(!bad().length, 'within 2 game hours no commander of Valadestra goes for a place of Rabelonia', bad().map((a) => cmSt(H, a.id)).join(' | ') || `${cmSt(H, a0.id)} · why '${RH.dbg.why(a0.id)}'`);
+  t.check(RH.dbg.why(a0.id) === 'peace', 'the column recalled: why \'peace\'', cmSt(H, a0.id));
+  await wrQuiet(t, H, G);
+  RH.dbg.capture(ga, RAB); H.game.net.flush();
+  await t.checkDigest(H, G);
+});
+
+def('KS4', {
+  title: 'KS: the declaration ratio — a strong kingdom does not declare on a weaker one whose ally makes the pair even (Q < 1); with the players\' kingdom in the pair it does from Q 0.7 (plan KS4)',
+  src: 'village', timeout: 180000,
+  expected: 'Valadestra × Rabelonia at tension 99 (forced each day), the other pairs at 20; the weaker one allied with a third kingdom Y that reaches the stronger, Y\'s power (a standing army, the map frozen) set so Q = P(strong) / (P(weak) + P(Y)) = 0.85. 10 days of the daily diplomacy: never a war between them (the declarations refused: H.stats.noRatio grows). The same pair with the start kingdom (R.k0) set to one of them: homeRatio 0.7 — within 10 days the stronger declares (relInfo.by), with its goal; digest equal',
+  api: 'game/realms.js dayTick (the declarations) / declareWar / declareQ (the allies that reach the aggressor), content/war.js WAR.cmd.declareRatio / homeRatio',
+}, async (t) => {
+  const { H, G, MH } = await pairCtx(t);
+  const RH = await ksQuiet(t, H, G), RG = RZ(G), R = realmOf(H), W = MH.war.WAR;
+  await ksAfterGrace(t, H, G);
+  const home = RH.dbg.home();
+  t.need(!home.includes(VAL) && !home.includes(RAB), `neither is a players' kingdom (${home.join(',')})`);
+  const byP = ksPow(H, MH, VAL) >= ksPow(H, MH, RAB), by = byP ? VAL : RAB, vs = byP ? RAB : VAL;
+  const Y = R.kingdoms.findIndex((K, y) => K && y !== VAL && y !== RAB && !home.includes(y) && RH.alive(y) && RH.relInfo(y, by).reach && RH.relInfo(y, vs).reach && ksPlaces(H, y).length > 1);
+  t.need(Y >= 0, 'a third kingdom of the land mass for the ally');
+  H.game.net.emit('realm.rel', { a: vs, b: Y, rel: 'ally', why: 'debug', quiet: 1 }); H.game.net.flush();
+  RH.dbg.freeze(true);
+  // Y's standing army (the map frozen: it stays where it is) — its size makes Q = 0.85 each day
+  const yp = ksPlaces(H, Y)[0], yq = ksPlaces(H, Y).find((s) => s.id !== yp.id && RH.dbg.route(yp.id, s.id));
+  t.need(yq, 'two places of Y joined');
+  RH.dbg.garrison(yp.id, 2000); H.game.net.flush();
+  const ya = RH.dbg.launch(yp.id, yq.id, 10, 'relief');
+  t.need(ya, 'Y\'s standing army');
+  const capRows = (k) => ksPlaces(H, k).map((s) => [s.id, MH.war.capOf(s)]);
+  const keys = RH.dbg.pairs().map((p) => MH.mrealms.relKey(p[0], p[1])), key = MH.mrealms.relKey(VAL, RAB);
+  const ready = () => {
+    // (the powers dayTick counts are taken before its recruits: the two at their caps, Y's places empty — its power the army's)
+    dfGar(H, [...capRows(by), ...capRows(vs), ...ksPlaces(H, Y).map((s) => [s.id, 0])]);
+    const a = RH.armies.get(ya.id), lvF = MH.war.powerOf(1, a.lv), rest = ksPow(H, MH, Y) - MH.war.powerOf(a.n, a.lv);
+    const n = Math.max(1, Math.round((ksPow(H, MH, by) / 0.85 - ksPow(H, MH, vs) - rest) / lvF));
+    H.game.net.emit('realm.army', { a: { ...a, n, n0: n } });
+    H.game.net.emit('realm.day', { day: RH.day, gar: [], tens: keys.map((q) => [q, q === key ? 99 : 20]), weary: [] });
+    H.game.net.flush();
+    return RH.dbg.declareQ(by, vs);
+  };
+  const q0 = ready();
+  t.need(q0 >= 0.8 && q0 < 0.9, `Q ≈ 0.85 (${f2(q0)} · P ${f2(ksPow(H, MH, by))} / ${f2(ksPow(H, MH, vs))} + ${f2(ksPow(H, MH, Y))})`);
+  const nr0 = RH.H.stats.noRatio | 0;
+  for (let d = 0; d < 10; d++) { ready(); ksDay(RH); H.game.net.flush(); }
+  await t.sleep(RT() + 200);
+  t.check(!RH.atWar(VAL, RAB) && !RG.atWar(VAL, RAB), '10 days at tension 99, Q < 1: never a war', `Q ${f2(q0)} · ${RH.rel(VAL, RAB)}`);
+  t.check((RH.H.stats.noRatio | 0) > nr0, 'the declarations were tried and refused by the ratio', `noRatio +${(RH.H.stats.noRatio | 0) - nr0}`);
+  // the same pair with the players' kingdom
+  for (const f of [H, G]) RZ(f).k0 = vs;
+  let q1 = 0, d = 0;
+  for (; d < 10 && !RH.atWar(VAL, RAB); d++) { q1 = ready(); ksDay(RH); H.game.net.flush(); }
+  t.check(RH.atWar(VAL, RAB) && RH.relInfo(VAL, RAB).by === by, 'the players\' kingdom in the pair (homeRatio 0.7): the stronger declares', `day ${d} · Q ${f2(q1)} · ${JSON.stringify(RH.relInfo(by, vs))}`);
+  t.check(q1 >= W.cmd.homeRatio && q1 < W.cmd.declareRatio, 'with Q between homeRatio and declareRatio', f2(q1));
+  await t.waitFor(() => RG.atWar(VAL, RAB) && RG.relInfo(by, vs).ga >= 0 && RG.relInfo(by, vs).ga === RH.relInfo(by, vs).ga, 2000 + RT(), 'the war and its goal on the guest', () => JSON.stringify(RG.relInfo(by, vs)));
+  RH.dbg.freeze(false);
+  await wrQuiet(t, H, G);
+  await t.checkDigest(H, G);
+});
+
+def('KS5', {
+  title: 'KS: the war goals in the save — rel rows with goals load the same; a save from before them loads with −1 and the next plan aims them (plan KS5)',
+  src: 'village', timeout: 150000,
+  expected: 'Valadestra declares on Rabelonia (dbg.declare: ga, gb). The host\'s save (rel rows [key, r, since, by, wa, wb, until, ga, gb, la, lb, lc]) loaded into a fresh game of the same seed: identical realmDigestRows. The same save with the rel rows cut to their first 7 fields (a save from before M8): the war loads, ga = gb = −1; that game\'s offence for each side (dbg.offend: its plan) aims them again with realm.goal — a place of the other; digest equal on the pair',
+  api: 'game/mut/realms.js realmRows / applyRealmRows (rel ga, gb: −1 by default) / realm.goal, game/realms.js kingdomOffend, game/save.js buildSaveData, net/snapshot.js applyWorld',
+}, async (t) => {
+  const { H, G, MH } = await pairCtx(t);
+  const RH = await ksQuiet(t, H, G), key = MH.mrealms.relKey(VAL, RAB);
+  t.need(RH.dbg.declare(VAL, RAB) || RH.dbg.declare(RAB, VAL), `a declaration between Valadestra and Rabelonia (Q ${f2(RH.dbg.declareQ(VAL, RAB))})`);
+  H.game.net.flush();
+  const ri = RH.relInfo(VAL, RAB);
+  t.need(ri.ga >= 0 && ri.gb >= 0, `the war's goals (${ri.ga}, ${ri.gb})`);
+  RH.dbg.freeze(true);
+  await t.sleep(400);
+  const data = JSON.parse(JSON.stringify(MH.save.buildSaveData(H.game))), saved = realmRowsOn(H, MH);
+  const row = data.world?.realms?.rel?.find((r) => r[0] === key);
+  t.check(row && row.length === 12 && row[1] === 'war' && row[7] === (VAL < RAB ? ri.ga : ri.gb) && row[8] === (VAL < RAB ? ri.gb : ri.ga), 'the save\'s rel row carries the goals', JSON.stringify(row));
+  const S = await bootSolo(t, '&start=village', 'solo');
+  t.defer(() => frames.close(S));
+  const MS = await A.mods(S);
+  await t.waitFor(() => S.game.realms?.armies?.size, 15000, 'the solo game\'s kingdoms');
+  const RS = S.game.realms;
+  let loaded = null;
+  S.game.net.withApply(() => { MS.snapshot.applyWorld(S.game, data.world, 'load'); loaded = JSON.stringify(MS.mrealms.realmDigestRows(S.game)); });
+  RS.H.t = S.game.worldTime;
+  RS.dbg.stop(true);
+  t.check(loaded === saved, 'loaded: identical realmDigestRows (the goals included)', loaded === saved ? `${saved.length} B` : `saved ${saved.length} B · loaded ${loaded.length} B`);
+  t.check(RS.relInfo(VAL, RAB).ga === ri.ga && RS.relInfo(VAL, RAB).gb === ri.gb, 'the goals loaded', JSON.stringify(RS.relInfo(VAL, RAB)));
+  // a save from before the goals
+  const old = JSON.parse(JSON.stringify(data));
+  old.world.realms.rel = old.world.realms.rel.map((r) => r.slice(0, 7));
+  S.game.net.withApply(() => { MS.snapshot.applyWorld(S.game, old.world, 'load'); });
+  RS.H.t = S.game.worldTime;
+  const r0 = RS.relInfo(VAL, RAB);
+  t.check(r0.r === 'war' && r0.ga === -1 && r0.gb === -1, 'a legacy rel row: the war, ga = gb = −1', JSON.stringify(r0));
+  RS.dbg.offend(VAL); RS.dbg.offend(RAB); S.game.net.flush();
+  const r1 = RS.relInfo(VAL, RAB);
+  t.check(r1.ga >= 0 && RS.owner(r1.ga) === RAB && r1.gb >= 0 && RS.owner(r1.gb) === VAL, 'the next plans aim the goals again (realm.goal)', JSON.stringify(r1));
+  RS.dbg.stop(true);
+  RH.dbg.freeze(false);
+  await wrQuiet(t, H, G);
+  await t.checkDigest(H, G);
+});
+
+def('KS6', {
+  title: 'KS: the soak — thirty days of every kingdom\'s AI with the strategy on: wars break out (the players\' kingdom in one), places change hands, within the caps and the cost limits (plan KS6)',
+  src: 'village', timeout: 420000,
+  expected: 'From a quiet world, the AI on (dbg.stop(false), WAR.cmd.strategy on), thirty 1-day skips: ≥ 3 different pairs of kingdoms at war, the start kingdom (R.k0) in one, never more wars at once than the cap + 1 (sampled each day), ≥ 1 place taken (realm.capture), every war the AI declared with its goal (realm.rel war: ga ≥ 0); the cost (DF9\'s — the plan\'s CM9 — limits): < 1.2 ms a simulated step, the daily diplomacy < 6 ms, the armies\' thinks p95 < 0.3 ms; the same kingdoms\' state on both peers; digest equal',
+  api: 'game/realms.js dayTick (declareWar, peaceChance) / plan (kingdomDefend → kingdomOffend) / realmsSystem (H.stats), game/mut/realms.js realm.rel / realm.goal / realm.capture',
+}, async (t) => {
+  const { H, G, MH } = await pairCtx(t);
+  const RH = await ksQuiet(t, H, G), R = realmOf(H), W = MH.war.WAR;
+  t.need(W.cmd.strategy !== false && W.cmd.on !== false, 'the strategy on');
+  const k0 = RH.k0, alive = R.kingdoms.filter((K) => RH.alive(K.id)).length, cap = Math.ceil(alive / W.maxWarsK);
+  const ever = new Set(), noGoal = [];
+  let caps = 0, most = 0, first = -1;
+  dfTap(t, H, (op, d) => {
+    if (op === 'realm.capture') caps++;
+    if (op === 'realm.rel' && d?.rel === 'war') { ever.add(MH.mrealms.relKey(d.a, d.b)); if (!(d.ga >= 0)) noGoal.push(`${d.a}×${d.b} ${d.why}`); }
+  });
+  RH.dbg.stop(false);
+  const St = RH.H.stats, sum0 = St.sum, t0 = RH.H.t ?? H.game.worldTime, th0 = St.think | 0;
+  let dayMax = 0;
+  for (let d = 0; d < 30; d++) {
+    wrSkip(H, 24);
+    await t.sleep(RT() + 700);
+    dayMax = Math.max(dayMax, St.dayMs || 0);
+    const wars = [...RH.rels.entries()].filter(([, r]) => r.r === 'war').map(([q]) => q);
+    most = Math.max(most, wars.length);
+    if (first < 0 && wars.some((q) => q.split('.').map(Number).includes(k0))) first = d + 1;
+  }
+  const steps = Math.max(1, ((RH.H.t ?? H.game.worldTime) - t0) / W.step), per = (St.sum - sum0) / steps, tp = pct(RH.H.thinkT || [], 0.95);
+  RH.dbg.stop(true);
+  t.log(`30 days: wars ${ever.size} (${[...ever].join(' ')}) · most at once ${most} (cap ${cap}) · k0 ${k0} first on day ${first} · captures ${caps} · ${f2(per)} ms a step · day ≤ ${f2(dayMax)} ms · thinks ${(St.think | 0) - th0} (p95 ${f2(tp)} ms) · noGoal ${St.noGoal | 0} · noRatio ${St.noRatio | 0} · offHeld ${St.offHeld | 0}`);
+  t.check(ever.size >= 3, '≥ 3 pairs of kingdoms at war', `${ever.size}: ${[...ever].join(' ')}`);
+  t.check(first > 0, 'the players\' kingdom at war within the 30 days', `k0 ${k0} · first on day ${first}`);
+  t.check(most <= cap + 1, 'never more wars at once than the cap + 1', `${most} (cap ${cap})`);
+  t.check(caps >= 1, '≥ 1 place taken', `${caps} captures · wars ${[...ever].join(' ')}`);
+  t.check(!noGoal.filter((x) => x.endsWith('declare')).length, 'every war the AI declared has its goal', noGoal.join(', ') || 'all with goals');
+  t.check(per < 1.2, 'the realms: < 1.2 ms a simulated step', `${f2(per)} ms · ${Math.round(steps)} steps`);
+  t.check(dayMax < 6, 'the daily diplomacy < 6 ms', `${f2(dayMax)} ms`);
+  t.check(!(tp >= 0.3), 'the thinks: p95 < 0.3 ms', `${f2(tp)} ms`);
+  t.metric('wars', { pairs: ever.size, k0First: first, most, cap, captures: caps }); t.metric('stepMs', f2(per)); t.metric('dayMs', f2(dayMax));
+  await t.sleep(RT() + 300);
+  t.check(realmRowsOn(H, MH) === realmRowsOn(G, await A.mods(G)), 'the same kingdoms\' state on both peers');
+  await wrQuiet(t, H, G);
+  await t.checkDigest(H, G);
+});
+
+def('KS7', {
+  title: 'KS: the war\'s tally of places taken lives on the rel row — still counted after the world\'s news ring (the last 60) has rolled past the capture',
+  src: 'village', timeout: 120000,
+  expected: 'A debug war Valadestra × Rabelonia, the AI paused: dbg.peaceChance cap 0. dbg.capture(a Rabelonia village, Valadestra): the rel row lb / la = 1 for Rabelonia, lc = today; then 70 news rows (more than WAR.news) push the capture out of R.news — the peace still counts it (cap 1). Rabelonia takes it back (retake): cap 2, one lost each side; the same tally on the guest; realmRows\' rel row carries [.., la, lb, lc]; digest equal',
+  api: 'game/mut/realms.js realm.capture (la / lb / lc) / realmRows, game/realms.js capturesBetween / peaceChance',
+}, async (t) => {
+  const { H, G, MH } = await pairCtx(t);
+  const RH = await ksQuiet(t, H, G), RG = RZ(G), key = MH.mrealms.relKey(VAL, RAB), W = MH.war.WAR;
+  H.game.net.emit('realm.rel', { a: VAL, b: RAB, rel: 'war', by: VAL, why: 'debug' }); H.game.net.flush();
+  RH.dbg.stop(true);
+  const P = ksPlaces(H, RAB).find((q) => q.kind === 'village');
+  t.need(P && RH.atWar(VAL, RAB), 'a war and a Rabelonia village');
+  t.check(RH.dbg.peaceChance(VAL, RAB)?.cap === 0, 'before: no place taken', JSON.stringify(RH.dbg.peaceChance(VAL, RAB)));
+  const lost = (R, k) => R.rels.get(key)?.[k < (k === VAL ? RAB : VAL) ? 'la' : 'lb'];
+  RH.dbg.capture(P.id, VAL); H.game.net.flush();
+  const day = H.game.env.dayIndex | 0;
+  t.check(RH.owner(P.id) === VAL && lost(RH, RAB) === 1 && lost(RH, VAL) === 0 && RH.rels.get(key).lc === day, 'the capture on the rel row: Rabelonia lost 1, the day of it', JSON.stringify(RH.rels.get(key)));
+  for (let i = 0; i < W.news + 10; i++) H.game.net.emit('realm.army', { news: ['march', VAL, RAB, P.id, 0] });
+  H.game.net.flush();
+  t.check(!RH.news.some((r) => (r[3] === 'capture' || r[3] === 'retake') && r[6] === P.id), 'the capture news has rolled out of the ring', `${RH.news.length} rows`);
+  t.check(RH.dbg.peaceChance(VAL, RAB)?.cap === 1, 'the peace still counts it: one place taken', JSON.stringify(RH.dbg.peaceChance(VAL, RAB)));
+  RH.dbg.capture(P.id, RAB); H.game.net.flush();
+  t.check(RH.dbg.peaceChance(VAL, RAB)?.cap === 2 && lost(RH, VAL) === 1 && lost(RH, RAB) === 1, 'taken back: two, one lost each side', JSON.stringify(RH.rels.get(key)));
+  await t.waitFor(() => lost(RG, VAL) === 1 && lost(RG, RAB) === 1 && RG.rels.get(key)?.lc === RH.rels.get(key).lc, 2000 + RT(), 'the same tally on the guest', () => JSON.stringify(RG.rels.get(key)));
+  const row = MH.mrealms.realmRows(H.game).rel.find((r) => r[0] === key);
+  t.check(row?.length === 12 && row[9] === 1 && row[10] === 1 && row[11] === day, 'the snapshot / save row carries la, lb, lc', JSON.stringify(row));
+  await t.checkDigest(H, G);
+});
+
+def('KS8', {
+  title: 'KS: the commanders on and the strategy off — the defence stays kingdomDefend\'s: no old naive relief on top of it',
+  src: 'village', timeout: 180000,
+  expected: 'A Valadestra siege (cmd 1, 100) on a Rabelonia village whose garrison\'s sally alone wins (dbg.needRelief 0); WAR.cmd.strategy false, the plan of Rabelonia only (H.planOnly), dbg.plan: no relief of Rabelonia sets out (kingdomDefend: none needed; the old relief of WAR.reliefK × the besiegers only with the commanders off). The control: WAR.cmd.on false, dbg.plan — the old relief goes; digest equal',
+  api: 'game/realms.js plan (WAR.cmd.on → kingdomDefend, strategyOn → kingdomOffend; the old relief only with cmd off) / needRelief',
+}, async (t) => {
+  const { H, G, MH } = await pairCtx(t);
+  const RH = await cmWar(t, H, G), C = MH.war.WAR.cmd, on0 = C.on, st0 = C.strategy;
+  t.defer(() => { C.on = on0; C.strategy = st0; });
+  const { V } = await dfSiege(t, H, MH, 100);
+  RH.dbg.stop(true);
+  dfGar(H, [[V.id, 1200]]);
+  t.need(RH.dbg.needRelief(V.id) === 0, 'the village\'s sally wins alone: no relief needed', `${f2(RH.dbg.needRelief(V.id))}`);
+  const reliefs = () => fieldOn(H).filter((q) => q.k === RAB && (q.mission === 'relief' || (q.mission === 'join' && RH.armies.get(q.grp)?.mission === 'relief')));
+  RH.H.planOnly = RAB;
+  C.strategy = false;
+  RH.dbg.plan(); H.game.net.flush();
+  t.check(!reliefs().length, 'strategy off, commanders on: no relief of Rabelonia', reliefs().map((q) => `${q.id} ${q.mission} ${q.n}`).join(' | '));
+  C.on = false;
+  try { RH.dbg.plan(); H.game.net.flush(); } finally { C.on = on0; }
+  t.check(reliefs().length > 0, 'the control — commanders off: the old relief goes', fieldOn(H).filter((q) => q.k === RAB).map((q) => `${q.id} ${q.mission} → ${q.target}`).join(' | ') || 'none');
+  C.strategy = st0; RH.H.planOnly = null;
+  await wrQuiet(t, H, G);
+  await t.checkDigest(H, G);
+});
+
 const ORDER = ['S2', 'S3', 'S4', 'S28', 'S30', 'S24', 'S1', 'S5', 'S6', 'S7', 'S8', 'S9', 'S10', 'S11', 'S12', 'S13', 'S14', 'S15',
   'S16', 'S17', 'S18', 'S19', 'S20', 'S21', 'S22', 'S25', 'S27', 'S23', 'S26', 'S41', 'S29'];
 const BY = Object.fromEntries(S.map((s) => [s.id, s]));

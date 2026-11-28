@@ -2159,6 +2159,46 @@ Os reinos agora **se defendem** e os generais **evitam a luta perdida**. As regr
   tudo ligado (< 1,2 ms por passo, o dia < 6 ms, os pensamentos p95 < 0,3 ms) e um cerco ao vivo dentro dos limites do
   BT8 (o CM9 do plano: o nome CM9 já era de um teste da revisão da M5).
 
+### A estratégia dos reinos: objetivos de guerra, orçamento, declaração e paz (plano dos exércitos, etapa M8 — `docs/ref/ARMY-AI-PLAN.md`)
+
+Os reinos agora **entram na guerra com um objetivo** e só atacam com o que podem. As regras ficam em `game/realms.js`
+(`declareWar`, `pickGoal`, `victimGoal`, `kingdomOffend`, `offendWar`, `peaceChance`, `capturesBetween`); tudo atrás de
+`WAR.cmd.strategy` (`false` volta ao ataque antigo — a defesa continua a do comandante, M6; `WAR.cmd.on = false`
+desliga tudo, o socorro antigo de volta).
+
+- **O objetivo da guerra**: cada guerra guarda, para cada lado, o lugar que ele quer (`ga` / `gb` na linha da relação —
+  save e digest; um save antigo carrega com −1 e o próximo plano do reino escolhe um). Quem declara quer o lugar do
+  inimigo **ao seu alcance** (por estrada até 1700 tiles, ou pelo campo na mesma terra) que mais vale pelo caminho: valor
+  / (1 + estrada / 800) — vila 1, castelo 2, cidade 3, +1 a capital, +1,5 se já foi dele. A vítima quer de volta um lugar
+  seu que o agressor tomou, senão o lugar do agressor mais perto da sua capital. A notícia diz: **"O Reino de X declarou
+  guerra ao Reino de Y (quer tomar Z)"**; o mural (Reino) mostra "objetivo: Z · eles querem W". Um objetivo tomado por
+  outro reino ou fora de alcance é trocado no plano (op nova `realm.goal`).
+- **A declaração** (o dia da diplomacia): sem lugar ao alcance, **não há guerra** (tenta o próximo par). E só com força:
+  Q = força do agressor / (força da vítima + a dos aliados dela que chegam ao agressor) ≥ 1; com o reino dos jogadores
+  no par basta 0,7 (as guerras continuam vindo até eles).
+- **O ataque** (o plano do reino, a cada 2 h, depois da defesa): nada de ataque enquanto um lugar do reino está em perigo
+  grave (gravidade ≥ 1) sem ninguém indo defendê-lo. O reino mantém no máximo **1 + (soldados de sobra / 120)**
+  campanhas (até 3) somando todas as suas guerras, uma por guerra; a guerra mais favorável primeiro (a sua força contra
+  a do inimigo). O alvo é escolhido pelo que vale para a guerra: valor + 2 se é o objetivo + 1 se fica no caminho dele −
+  estrada / 500 − defesa / a força de sobra; a força pedida é 1,5 / ousadia × a defesa + metade do apoio do inimigo ali.
+  Um cerco nosso que não tem força para atacar pode receber uma segunda campanha (reforço). Os contingentes vêm de até
+  1700 tiles (um limite só).
+- **A paz** (por dia): (cansaço − 55) × 0,03, **+ 0,35** se um lado tem o seu objetivo, **+ 0,25** se um lado tem menos
+  da metade da força do outro e já perdeu um lugar nesta guerra, **+ 0,10** numa guerra de 12 dias ou mais sem lugar
+  tomado nos últimos 6. A trégua dura **5 dias + 2 por lugar que mudou de mãos** entre os dois nesta guerra (contados
+  na linha da relação — `la` / `lb`, os lugares que cada lado perdeu, e `lc`, o dia da última tomada — pela
+  `realm.capture`, com save e digest; não pelas notícias, que guardam só as últimas 60 do mundo). Com a paz, os exércitos dos dois voltam (M5).
+- **Depuração**: `dbg.declare(k, e)` (a declaração de verdade agora: o objetivo e o Q, sem a tensão nem os dados),
+  `dbg.declareQ`, `dbg.warGoal`, `dbg.offend(k)`, `dbg.peaceChance(a, b)`, `dbg.home()`; `H.stats.noGoal`, `noRatio`,
+  `offHeld`.
+- Testes **KS1–KS6**: KS1 a guerra declarada com um objetivo do inimigo ao alcance, trocado quando outro reino o toma;
+  sem nada ao alcance, nunca uma guerra · KS2 o orçamento: com ~250 de sobra no máximo 2 campanhas, uma por guerra, a
+  do inimigo mais fraco primeiro; com ~100, só uma · KS3 o objetivo tomado: a paz em até 5 dias, a trégua 2 dias mais
+  longa, a coluna volta para casa ("paz assinada") · KS4 Q < 1 (a vítima com um aliado): nunca declara; com o reino dos
+  jogadores no par e Q ≥ 0,7, declara · KS5 os objetivos no save; um save antigo carrega com −1 e o plano escolhe de
+  novo · KS6 trinta dias com tudo ligado: ≥ 3 guerras, o reino dos jogadores numa delas, lugares tomados, dentro do
+  limite de guerras e dos custos do DF9.
+
 ### Mira automática, golpes e paredes, caminhos (pedido do dono depois de jogar a escaramuça — vale para o jogo todo)
 
 - **A fila da mira automática** (`combat.js aimClass`): **0** os hostis (monstros, saqueadores, bichos hostis, o soldado
