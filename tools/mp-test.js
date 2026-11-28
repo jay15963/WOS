@@ -13495,7 +13495,8 @@ def('SC8', {
   const rel = () => [...RH.armies.values()].find((q) => q.k === K0 && q.mission === 'relief' && q.target === s0.id);
   await t.waitFor(() => rel(), 2 * 2 * 1.2 * hl * 1000 + 5000, 'within 2 plan ticks a relief targets the village', () => `${fieldOn(H).map((q) => `${q.id} k${q.k} ${q.mission} → ${q.target} ${q.state}`).join(' | ')}`);
   t.note(`relief ${rel().id} (${rel().n}) ${f2((H.game.worldTime - t0) / hl)} game hours after the plans came on`);
-  t.check(RZ(G).armies.get(rel().id)?.mission === 'relief', 'the guest has it', RZ(G).armies.get(rel().id)?.mission);
+  g.net.flush(); const rid = rel().id;
+  await t.waitFor(() => RZ(G).armies.get(rid)?.mission === 'relief', 2000 + RT(), 'the guest has it (the op crosses the network)', () => `${RZ(G).armies.get(rid)?.mission}`);
   RH.dbg.stop(true);
   await t.checkDigest(H, G);
 });
@@ -13653,6 +13654,562 @@ def('SC11', {
   t.need(hvRow(H, a0.id)?.state === 'siege', 'still besieging', hvSt(H, a0.id));
   await hvStand(t, H, MH, G, MG, stopP[0] + 12, stopP[1] + 12);
   await t.waitFor(() => W.forces.get(a0.id)?.kind === 'siege' && hvRow(H, a0.id)?.live, 60000, 'back: live again, its siege on the ground', () => hvSt(H, a0.id));
+  await t.checkDigest(H, G);
+});
+
+// =====================================================================================================
+// CM — the commanders I (docs/ref/ARMY-AI-PLAN.md M5): the per-army brain, by numbers only — Valadestra × Rabelonia
+// (~2 500 tiles from the players: wrQuiet), the AI's plans and diplomacy paused unless stated, the armies' own thinks ON
+// (dbg.stop({ think: false })); armies with cmd 1 unless stated (dbg.launch(..., { cmd: 1 }))
+// =====================================================================================================
+// a forced war Valadestra × Rabelonia, the thinks on (the rest of the AI paused); the garrisons a scenario changes come back
+async function cmWar(t, H, G) {
+  const RH = RZ(H);
+  await wrQuiet(t, H, G);
+  H.game.net.emit('realm.rel', { a: VAL, b: RAB, rel: 'war', by: VAL, why: 'debug' }); H.game.net.flush();
+  RH.dbg.stop(true); RH.dbg.stop({ think: false });
+  const gar0 = new Map([...RH.armies.values()].filter((a) => a.state === 'home').map((a) => [a.home, a.n]));
+  t.defer(() => { const R = RZ(H); R.dbg.stop(true); R.H.planOnly = null; const back = [...gar0].filter(([sid, n]) => R.armies.get('g' + sid)?.n !== n); if (back.length) { H.game.net.emit('realm.army', { gar: back.slice(0, 40) }); for (let i = 40; i < back.length; i += 40) H.game.net.emit('realm.army', { gar: back.slice(i, i + 40) }); H.game.net.flush(); } });
+  await t.waitFor(() => RZ(G).atWar(VAL, RAB), 2000 + RT(), 'Valadestra × Rabelonia at war on both');
+  return RH;
+}
+const cmSt = (H, id) => { const a = hvRow(H, id); return a ? `${id} ${a.state}/${a.phase} n${a.n} ${a.mission}→${a.target} goal ${a.goal}:${a.gs} why '${a.why}' mor ${a.mor}${a.cmd ? '' : ' (cmd 0)'}` : `${id} gone (why '${RZ(H).dbg.why(id)}')`; };
+const cmHl = (f) => (f.game.env.dayLength || 780) / 24;
+// the garrison that makes place s's defence (garrison + watch, behind its walls) = pow (by numbers: realms.js defenseOf)
+function cmGarFor(H, MH, s, pow) {
+  const W = MH.war, g = RZ(H).armies.get('g' + s.id), lvF = 1 + W.WAR.lvK * Math.max(0, (g?.lv || 1) - 1), wk = W.WAR.siege.wallK[W.wallKind(s)];
+  return Math.max(0, Math.round(pow / wk / lvF - W.watchOf(s)));
+}
+// a Valadestra place and a Rabelonia village joined by road (one with no walls first) (≥ minLen tiles): { from, V }
+function cmVillage(H, minLen = 200, skip = []) {
+  const RH = RZ(H);
+  for (const from of frontOf(H, VAL, RAB).slice(0, 8)) {
+    const ok = (s) => !skip.includes(s.id) && RH.owner(s.id) === RAB && RH.dbg.route(from.id, s.id)?.road && RH.dbg.route(from.id, s.id).len > minLen;
+    const L = frontOf(H, RAB, VAL, 'village'), V = L.find((s) => !s.walls && ok(s)) || L.find(ok); // (no walls first, else a palisade)
+    if (V) return { from, V };
+  }
+  return { from: null, V: null };
+}
+// two enemy places joined by the same road both ways (WR4's pair: armies sent at each other meet on it); C first: a castle
+// or a city on the Rabelonia side when there is one
+function cmPair(H, strong = false) {
+  const byKind = (L, first) => [...L.filter(first), ...L.filter((s) => !first(s))];
+  for (const p of byKind(frontOf(H, VAL, RAB).slice(0, 10), (s) => s.kind === 'castle')) {
+    const q = byKind(frontOf(H, RAB, VAL).slice(0, 12), (s) => (strong ? s.kind === 'castle' || s.kind === 'city' : s.kind !== 'village')).find((q2) => sameWay(H, p, q2));
+    if (q) return { p, q };
+  }
+  return { p: null, q: null };
+}
+
+def('CM1', {
+  title: 'CM: goal memory — a kingdom\'s campaign keeps its target through a day of plans and thinks (plan CM1)',
+  src: 'village', timeout: 300000,
+  expected: 'Valadestra × Rabelonia at war (forced), the plans on for Valadestra only (H.planOnly), diplomacy off, the armies\' thinks on; its front places with soldiers to spare: the plans send a campaign — cmd 1, goal take, gs = its target, nd = the power it needs (takeK / boldness × the defence); over 3 × 8 game hours (1-hour skips), while that place is still Rabelonia\'s, every cmd army of Valadestra with goal take has that same gs, and the gs of no army changes while its place is unresolved — once taken it may march on (the plans have no daily noise any more: a hash breaks ties; the commanders keep the goal); digest equal',
+  api: 'game/realms.js plan (no daily noise, hash tie-break) / sendForce (cmd, goal, gs, nd) / armyThink (thinkPass), game/mut/realms.js (cmd, goal, gs, nd)',
+}, async (t) => {
+  const { H, G, MH } = await pairCtx(t);
+  const RH = await cmWar(t, H, G), R = realmOf(H);
+  const front = frontOf(H, VAL, RAB).slice(0, 8);
+  H.game.net.emit('realm.army', { gar: front.map((s) => [s.id, MH.war.capOf(s)]) }); H.game.net.flush();
+  RH.H.planOnly = VAL; RH.H.planAt.clear(); RH.dbg.stop({ plan: false });
+  const camp = () => fieldOn(H).find((a) => a.k === VAL && a.cmd && a.goal === 'take' && a.mission !== 'join');
+  await t.waitFor(() => camp(), 10000, 'the plans send a campaign (cmd 1, goal take)', () => fieldOn(H).map((a) => cmSt(H, a.id)).join(' | ') || 'no army');
+  const c0 = camp(), gs0 = c0.gs;
+  t.check(gs0 === c0.target && c0.nd > 0 && c0.cmd === 1, 'the campaign: its goal is its target, it knows what it needs', `${cmSt(H, c0.id)} · nd ${c0.nd} → ${R.settlements[gs0].name}`);
+  await t.waitFor(() => RZ(G).armies.get(c0.id)?.gs === gs0 && RZ(G).armies.get(c0.id)?.goal === 'take', 2000 + RT(), 'the guest has the goal (replicated row)', () => JSON.stringify(RZ(G).armies.get(c0.id)?.goal));
+  const seen = new Map(), bad = [], log = [];
+  let open = 0;
+  for (let h = 0; h < 24; h++) {
+    wrSkip(H, 1);
+    await t.sleep(RT() + 250);
+    const L = fieldOn(H).filter((a) => a.k === VAL && a.cmd && a.goal === 'take');
+    // (an army's goal changes only once its place is resolved: taken — then it marches on, continueFrom)
+    for (const a of L) { const g0 = seen.get(a.id); if (g0 != null && g0 !== a.gs && RH.owner(g0) === RAB) bad.push(`h${h} ${a.id} ${g0}→${a.gs} (${g0} still Rabelonia's)`); seen.set(a.id, a.gs); }
+    if (RH.owner(gs0) === RAB) { open++; for (const a of L) if (a.gs !== gs0) bad.push(`h${h} ${a.id} gs ${a.gs} ≠ ${gs0}`); }
+    if (h % 8 === 7) log.push(`+${h + 1} h: ${L.map((a) => cmSt(H, a.id)).join(' | ') || fieldOn(H).filter((a) => a.k === VAL).map((a) => cmSt(H, a.id)).join(' | ') || 'none'}${RH.owner(gs0) !== RAB ? ' · target taken' : ''}`);
+  }
+  t.log(log.join(' ‖ '));
+  t.check(!bad.length, `over 24 game hours the same goal (${open} hours with ${R.settlements[gs0].name} unresolved)`, bad.slice(0, 6).join(' · ') || `${seen.size} cmd armies with goal take, all on ${gs0}`);
+  RH.dbg.stop(true);
+  await wrQuiet(t, H, G);
+  await t.checkDigest(H, G);
+});
+
+def('CM2', {
+  title: 'CM: the arrival re-check — a target grown three times stronger on the way is never besieged; the army turns back with "odds" (plan CM2)',
+  src: 'village', timeout: 240000,
+  expected: 'A Valadestra place sends 60 (cmd 1, goal take) at a Rabelonia village (one with no walls first, else a palisade); its garrison makes σ = P / defence ≈ 1.6. At mid-route the village\'s garrison is tripled (σ < 1): the army is never in state siege at the village — its think (C.5 rule 4: what it may expect there against takeK / boldness × the defence, no friend coming) or its arrival (C.4: σ < startK / boldness, no friend within waitMax) turns it home: it ends in retreat (or marching on another target) with why \'odds\' on both peers (dbg.why); digest equal',
+  api: 'game/realms.js armyThink (rule 4 expectOf) / arrive (σ, friendFor, continueFrom) / goHome (why), game/command.js sigma / P',
+}, async (t) => {
+  const { H, G, MH } = await pairCtx(t);
+  const RH = await cmWar(t, H, G);
+  const { from, V } = cmVillage(H, 250);
+  t.need(from && V, 'a Valadestra place and a Rabelonia village joined by road, 250+ tiles');
+  RH.dbg.garrison(from.id, 200); H.game.net.flush();
+  const a0 = RH.dbg.launch(from.id, V.id, 60, 'attack', { cmd: 1 });
+  t.need(a0, 'the army sets out');
+  const P = RH.dbg.power(a0.id), g1 = cmGarFor(H, MH, V, P / 1.6);
+  RH.dbg.garrison(V.id, g1); H.game.net.flush();
+  t.note(`${a0.id} ${from.name} → ${V.name} (${f2(RH.routeOf(hvRow(H, a0.id)).len)} tiles); P ${f2(P)} · boldness ${f2(RH.dbg.bold(VAL))} · garrison ${g1}: σ ${f2(RH.dbg.sigma(a0.id, V.id))}`);
+  // mid-route: the place three times stronger
+  hvClock(H, a0.id, RH.routeOf(hvRow(H, a0.id)).len / 2);
+  const g3 = Math.max(3 * g1, cmGarFor(H, MH, V, P / 0.9));
+  RH.dbg.garrison(V.id, g3); H.game.net.flush();
+  t.log(`mid-route: garrison ${g1} → ${g3}, σ ${f2(RH.dbg.sigma(a0.id, V.id))} (needs ${f2(MH.war.WAR.cmd.startK / RH.dbg.bold(VAL))} to lay the siege)`);
+  let sieged = false;
+  const w = t.watch(() => { const a = hvRow(H, a0.id); if (a?.state === 'siege' && a.target === V.id) sieged = true; }, 50);
+  const done = () => { const a = hvRow(H, a0.id); return !a || a.state === 'retreat' || (a.state === 'march' && a.target !== V.id); };
+  for (let k = 0; k < 40 && !done(); k++) { wrSkip(H, 0.5); await t.sleep(RT() + 200); }
+  w.stop();
+  t.check(!sieged, 'never besieging the village', cmSt(H, a0.id));
+  t.check(done(), 'it turned back (retreat) or marches on another target', cmSt(H, a0.id));
+  t.check(RH.dbg.why(a0.id) === 'odds', 'why \'odds\' ("recuou: inimigo forte demais")', RH.dbg.why(a0.id));
+  if (hvRow(H, a0.id)) await t.waitFor(() => RZ(G).armies.get(a0.id)?.why === 'odds', 2000 + RT(), 'the guest has the reason', () => RZ(G).armies.get(a0.id)?.why);
+  await wrQuiet(t, H, G);
+  await t.checkDigest(H, G);
+});
+
+def('CM3', {
+  title: 'CM: on to the next place — a capture leaves the stay formula as the garrison and the same army marches on the next target (plan CM3)',
+  src: 'village', timeout: 300000,
+  expected: '200 of Valadestra (cmd 1) take a Rabelonia village (one with no walls first, else a palisade) (garrison 4) by numbers; a weak Rabelonia place V2 (garrison 2) by a road of ≤ 600 tiles from it, every other Rabelonia place near made too strong to try (garrison 900). At the capture the village\'s garrison is the stay formula — min(its most, max(⌈its most × WAR.keep⌉, round(n × stayShare))) of the n that took it (not half); within 2 game hours the same army id is marching, mission attack, target V2 (continueFrom from the place taken: why \'cont\', its way led in from its camp), the news "marcha sobre V2" on both; digest equal',
+  api: 'game/realms.js hostCapture (stay formula, continueFrom) / continueFrom / marchTo, content/war.js WAR.cmd.stayShare',
+}, async (t) => {
+  const { H, G, MH } = await pairCtx(t);
+  const RH = await cmWar(t, H, G), R = realmOf(H), S = R.settlements;
+  // V1 with a neighbour V2 of Rabelonia by one road ≤ 600 tiles
+  let from = null, V1 = null, V2 = null;
+  const VL = frontOf(H, RAB, VAL, 'village').filter((s) => RH.owner(s.id) === RAB);
+  for (const v of [...VL.filter((s) => !s.walls), ...VL.filter((s) => s.walls)].slice(0, 16)) {
+    const f = frontOf(H, VAL, RAB).slice(0, 8).find((q) => RH.dbg.route(q.id, v.id)?.road);
+    const nb = R.roads.filter((r) => (r.a === v.id || r.b === v.id)).map((r) => S[r.a === v.id ? r.b : r.a]).find((q) => RH.owner(q.id) === RAB && RH.dbg.route(v.id, q.id)?.road && RH.dbg.route(v.id, q.id).len <= 600);
+    if (f && nb) { from = f; V1 = v; V2 = nb; break; }
+  }
+  t.need(from && V1 && V2, 'a Rabelonia village by road from Valadestra, with a Rabelonia neighbour ≤ 600 road tiles');
+  const strong = S.filter((q) => RH.owner(q.id) === RAB && q.id !== V1.id && q.id !== V2.id && hvD(H, q.x, q.y, V1.x, V1.y) < 1500).map((q) => [q.id, 900]);
+  for (let i = 0; i < strong.length; i += 40) H.game.net.emit('realm.army', { gar: strong.slice(i, i + 40) });
+  H.game.net.emit('realm.army', { gar: [[from.id, 300], [V1.id, 4], [V2.id, 2]] }); H.game.net.flush();
+  t.note(`${from.name} → ${V1.name} → ${V2.name} (${f2(RH.dbg.route(V1.id, V2.id).len)} road tiles); ${strong.length} other Rabelonia places made strong`);
+  const net = H.game.net, emit0 = net.emit, ops = [];
+  let aid = null;
+  t.defer(() => { net.emit = emit0; });
+  net.emit = function (op, d, ...rest) { if (op === 'realm.capture' && d?.sid === V1.id) ops.push(['cap', d.n]); else if (op === 'realm.army' && d?.a && d.a.id === aid && !ops.some((o) => o[0] === 'cap')) ops.push(['row', d.a.id, d.a.n]); return emit0.call(this, op, d, ...rest); };
+  const a0 = RH.dbg.launch(from.id, V1.id, 200, 'attack', { cmd: 1 });
+  aid = a0?.id;
+  t.need(a0, 'the army sets out');
+  hvClock(H, a0.id, Math.max(0, RH.stopOf(hvRow(H, a0.id)) - 4));
+  const n0 = RH.nn | 0;
+  for (let k = 0; k < 40 && RH.owner(V1.id) === RAB; k++) { wrSkip(H, 0.5); await t.sleep(RT() + 200); }
+  net.emit = emit0;
+  t.need(RH.owner(V1.id) === VAL, `${V1.name} taken`, cmSt(H, a0.id));
+  const cap = ops.find((o) => o[0] === 'cap'), lastRow = ops.filter((o) => o[0] === 'row' && o[1] === a0.id).at(-1), n = lastRow?.[2];
+  const capN = MH.war.capOf(V1), stay = Math.max(1, Math.min(capN, n, Math.max(Math.ceil(capN * MH.war.WAR.keep.village), Math.round(n * MH.war.WAR.cmd.stayShare))));
+  t.check(cap && cap[1] === stay && RZ(G).armies.get('g' + V1.id)?.n === stay, 'the garrison left: the stay formula (on both)', `${cap?.[1]} (want ${stay}: n ${n}, most ${capN}) · guest ${RZ(G).armies.get('g' + V1.id)?.n}`);
+  const t0 = H.game.worldTime, on = () => { const a = hvRow(H, a0.id); return a?.state === 'march' && a.mission === 'attack' && a.target === V2.id; };
+  for (let k = 0; k < 8 && !on(); k++) { wrSkip(H, 0.25); await t.sleep(RT() + 200); }
+  t.check(on() && (H.game.worldTime - t0) / cmHl(H) <= 2.05, `within 2 game hours the same army marches on ${V2.name}`, `${cmSt(H, a0.id)} · ${f2((H.game.worldTime - t0) / cmHl(H))} h`);
+  t.check(RH.dbg.why(a0.id) === 'cont' && hvRow(H, a0.id)?.goal === 'take' && hvRow(H, a0.id)?.gs === V2.id, 'its goal: take V2, why \'cont\'', cmSt(H, a0.id));
+  await t.waitFor(() => RZ(G).armies.get(a0.id)?.target === V2.id && RZ(G).news.some((q) => q[0] > n0 && q[3] === 'march' && q[6] === V2.id), 2000 + RT(), `the guest: the same army on ${V2.name}, news "marcha sobre"`, () => newsOn(G).slice(-3).join(' | '));
+  const g = RH.routeOf(hvRow(H, a0.id)), p0 = hvAt(g, 0), sg = ops.length;
+  t.log(`its way starts ${f2(hvD(H, p0[0], p0[1], V1.x, V1.y))} tiles from ${V1.name}'s centre (${hvRow(H, a0.id).path.w ? 'led in from its camp' : 'on the road'}) · ${sg} ops seen`);
+  await wrQuiet(t, H, G);
+  RH.dbg.capture(V1.id, RAB); H.game.net.flush();
+  await t.checkDigest(H, G);
+});
+
+def('CM4', {
+  title: 'CM: a bloodied winner does not start a hopeless siege — it beats an army on its road and never lays the siege of its castle (plan CM4)',
+  src: 'village', timeout: 300000,
+  expected: 'A (Valadestra, cmd 1, 100) has goal take a Rabelonia castle / city C whose defence makes σ ≈ 1.6; B (Rabelonia, cmd 0, 85) comes out of C on the same road: they meet (placed 6 tiles apart) and A wins by numbers (morale +12 for it, the loser −; a cmd winner\'s pursuit). A thinks at once (H.wake \'battle\': its σ now against push / boldness, else to a siege of its own, on from a place, or home) and over 1 game day it is never in state siege at C; digest equal',
+  api: 'game/realms.js endBattle (morale, pursuit, wake) / armyThink (afterBattle, rule 4) / battleRound (cmd power), game/command.js P / survive',
+}, async (t) => {
+  const { H, G, MH } = await pairCtx(t);
+  const RH = await cmWar(t, H, G);
+  const { p, q: C } = cmPair(H, true);
+  t.need(p && C, 'a Valadestra place and a Rabelonia castle / place joined by the same road both ways');
+  RH.dbg.garrison(p.id, 200); H.game.net.flush();
+  const A0 = RH.dbg.launch(p.id, C.id, 100, 'attack', { cmd: 1 });
+  t.need(A0, 'A sets out');
+  const PA = RH.dbg.power(A0.id), X = cmGarFor(H, MH, C, PA / 1.6);
+  RH.dbg.garrison(C.id, X + 85); H.game.net.flush();
+  const B0 = RH.dbg.launch(C.id, p.id, 85);
+  t.need(B0, 'B sets out');
+  const L = RH.routeOf(hvRow(H, A0.id)).len, LB = RH.routeOf(hvRow(H, B0.id)).len;
+  hvClock(H, A0.id, L / 2 - 3); hvClock(H, B0.id, LB - L / 2 - 3);
+  t.note(`${C.name} (${C.kind}): garrison ${X} after B left · σ(A) ${f2(RH.dbg.sigma(A0.id, C.id))} · boldness ${f2(RH.dbg.bold(VAL))} · route ${f2(L)} tiles`);
+  const n0 = RH.nn | 0;
+  let sieged = false, mor = null;
+  const w = t.watch(() => { const a = hvRow(H, A0.id); if (a?.state === 'siege' && a.target === C.id) sieged = true; }, 50);
+  const won = () => RH.news.some((r) => r[0] > n0 && r[3] === 'won');
+  for (let k = 0; k < 60 && !won(); k++) { wrSkip(H, 0.05); await t.sleep(RT() + 150); }
+  t.need(won(), 'the battle ends (news won)', `${cmSt(H, A0.id)} | ${cmSt(H, B0.id)}`);
+  const wr = RH.news.find((r) => r[0] > n0 && r[3] === 'won');
+  t.check(wr[4] === VAL, 'A won', MH.realms.newsText(H.game, wr));
+  mor = hvRow(H, A0.id)?.mor;
+  t.log(`after the battle: ${cmSt(H, A0.id)} · σ ${f2(RH.dbg.sigma(A0.id, C.id))} · ${cmSt(H, B0.id)}`);
+  for (let h = 0; h < 24 && !sieged; h++) { wrSkip(H, 1); await t.sleep(RT() + 200); }
+  w.stop();
+  t.check(!sieged, 'over 1 game day A never lays the siege of C', `${cmSt(H, A0.id)} (why '${RH.dbg.why(A0.id)}')`);
+  t.check(mor == null || mor > 70, 'the winner\'s morale rose', String(mor));
+  await wrQuiet(t, H, G);
+  await t.checkDigest(H, G);
+});
+
+def('CM5', {
+  title: 'CM: a muster whose contingents never come is called off — merged home with "odds", no march (plan CM5)',
+  src: 'village', timeout: 240000,
+  expected: 'Valadestra raises a campaign on a Rabelonia place (dbg.attack with a need above its muster place\'s own power: contingents join it there); the contingents\' rows are deleted (realm.army del): the muster (cmd 1, nd) does not set out without the power it needs; at WAR.musterWait (12 game hours) with under 85 % of nd it is merged home (its soldiers back in the garrison) with why \'odds\' (dbg.why), and there is no "marcha sobre" news of Valadestra; digest equal',
+  api: 'game/realms.js simStep (musters: C.3 — P ≥ nd, at musterWait 0.85 nd, else mergeHome) / sendForce (cmd, nd, contingents by distance to the muster) / mergeHome (why)',
+}, async (t) => {
+  const { H, G, MH } = await pairCtx(t);
+  const RH = await cmWar(t, H, G);
+  const front = frontOf(H, VAL, RAB).slice(0, 8);
+  H.game.net.emit('realm.army', { gar: front.map((s) => [s.id, MH.war.capOf(s)]) }); H.game.net.flush();
+  const gar = () => front.map((s) => [s.id, RH.armies.get('g' + s.id).n]);
+  const T = frontOf(H, RAB, VAL).find((s) => RH.owner(s.id) === RAB);
+  t.need(T, 'a Rabelonia place');
+  let M = null, joins = [];
+  for (const need of [60, 90, 130, 180, 250, 340, 450, 600]) {
+    const g0 = gar();
+    if (!RH.dbg.attack(VAL, T.id, need)) continue;
+    H.game.net.flush();
+    const rows = fieldOn(H).filter((a) => a.k === VAL);
+    M = rows.find((a) => a.phase === 'muster');
+    joins = M ? rows.filter((a) => a.grp === M.id && a.mission === 'join') : [];
+    if (M && joins.length && RH.dbg.power(M.id) < 0.85 * M.nd) { t.note(`need ${need}: muster ${M.id} (${M.n}, P ${f2(RH.dbg.power(M.id))} of nd ${M.nd}) at ${realmOf(H).settlements[M.home].name} · ${joins.length} contingent(s) ${joins.map((a) => a.n).join('+')}`); break; }
+    for (const a of rows) H.game.net.emit('realm.army', { del: a.id });
+    H.game.net.emit('realm.army', { gar: g0 }); H.game.net.flush();
+    M = null; joins = [];
+  }
+  t.need(M && joins.length, 'a muster with contingents coming (and under 85 % of its need alone)');
+  t.check(M.cmd === 1 && M.nd > 0 && M.goal === 'take' && M.gs === T.id, 'the muster: cmd 1, goal take, nd', cmSt(H, M.id) + ` nd ${M.nd}`);
+  for (const a of joins) H.game.net.emit('realm.army', { del: a.id });
+  H.game.net.flush();
+  const n0 = RH.nn | 0, home0 = RH.armies.get('g' + M.home).n, mn = M.n, t0 = H.game.worldTime;
+  let left = null;
+  for (let h = 0; h < 15 && hvRow(H, M.id); h++) { wrSkip(H, 1); await t.sleep(RT() + 200); if (hvRow(H, M.id) && hvRow(H, M.id).phase !== 'muster' && !left) left = cmSt(H, M.id); }
+  t.check(!left, 'it never set out without its contingents', left || 'mustering until called off');
+  t.check(!hvRow(H, M.id), 'called off: the muster is no more', cmSt(H, M.id));
+  t.check((H.game.worldTime - t0) / cmHl(H) >= MH.war.WAR.musterWait - 0.05, 'only at musterWait', `${f2((H.game.worldTime - t0) / cmHl(H))} h`);
+  t.check(RH.dbg.why(M.id) === 'odds', 'why \'odds\'', RH.dbg.why(M.id));
+  t.check(RH.armies.get('g' + M.home).n >= Math.min(MH.war.capOf(realmOf(H).settlements[M.home]), home0 + mn) - 1, 'its soldiers back in the garrison', `${home0} + ${mn} → ${RH.armies.get('g' + M.home).n}`);
+  t.check(!RH.news.some((r) => r[0] > n0 && r[3] === 'march' && r[4] === VAL), 'no "marcha sobre" news of Valadestra', newsOn(H).slice(-3).join(' | '));
+  await wrQuiet(t, H, G);
+  await t.checkDigest(H, G);
+});
+
+def('CM6', {
+  title: 'CM: a peace recalls the armies at once — a march and a siege go home within one think, a battle between the two ends at its next round (plan CM6)',
+  src: 'village', timeout: 240000,
+  expected: 'Valadestra × Rabelonia at war: a cmd march of Valadestra mid-route on a Rabelonia place, a cmd siege of Valadestra laid on another, and a battle by numbers between a cmd army of Valadestra and one of Rabelonia (cmd 0) on one road. dbg.peace: the march and the siege are in retreat within one think (≤ 1 game hour; the relation changed → H.wake \'peace\': the goal no longer valid → home / liftSiege) with why \'peace\'; the battle ends at its next round (battleRound\'s atWar check: both resume — neither is in battle after one round, ≤ 8 s of game time + a step), and its cmd side goes home too; the same on the guest; digest equal',
+  api: 'game/realms.js thinkPass (relation change → wake) / armyThink (rule 2) / battleRound (atWar) / liftSiege',
+}, async (t) => {
+  const { H, G, MH } = await pairCtx(t);
+  const RH = await cmWar(t, H, G), S = realmOf(H).settlements;
+  const { p, q } = cmPair(H);
+  t.need(p && q, 'two enemy places joined by the same road both ways');
+  const others = frontOf(H, VAL, RAB).slice(0, 10).filter((s) => s.id !== p.id);
+  let mv = null, sv = null;
+  for (const f of others) {
+    if (!mv) { const T = frontOf(H, RAB, VAL).find((s) => s.id !== q.id && RH.dbg.route(f.id, s.id)?.len > 260); if (T) { mv = [f, T]; continue; } }
+    if (!sv) { const T = frontOf(H, RAB, VAL).find((s) => s.id !== q.id && (!mv || s.id !== mv[1].id) && RH.dbg.route(f.id, s.id)); if (T) sv = [f, T]; } // (by road or across country: which places a road joins changes with the world's history)
+    if (mv && sv) break;
+  }
+  t.need(mv && sv, `two more Valadestra places with ways to two other Rabelonia places — pair ${p.id}↔${q.id} · ${others.length} other Valadestra places · mv ${mv?.map((s) => s.id)} · sv ${sv?.map((s) => s.id)} · ${frontOf(H, RAB, VAL).length} Rabelonia front places · routes ${others.slice(0, 4).map((f) => frontOf(H, RAB, VAL).slice(0, 4).map((s) => `${f.id}→${s.id}:${f2(RH.dbg.route(f.id, s.id)?.len || -1)}${RH.dbg.route(f.id, s.id)?.road ? 'r' : ''}`).join(',')).join(' ')}`);
+  H.game.net.emit('realm.army', { gar: [[p.id, 200], [q.id, 200], [mv[0].id, 200], [sv[0].id, 300], [mv[1].id, 0], [sv[1].id, Math.max(4, cmGarFor(H, MH, sv[1], 25))]] }); H.game.net.flush();
+  // (the siege's army sized to its place — its watch and walls too: σ ≈ 3, never turned back at the arrival)
+  const W = MH.war, gS = RH.armies.get('g' + sv[1].id), defS = (W.watchOf(sv[1]) + (gS?.n || 0)) * W.WAR.siege.wallK[W.wallKind(sv[1])] * (1 + W.WAR.lvK * Math.max(0, (gS?.lv || 1) - 1));
+  const nS = Math.max(80, Math.min(280, Math.ceil(defS * 3 / 1.1)));
+  // the battle: A (cmd) and D (cmd 0) 6 tiles apart on one road
+  const A0 = RH.dbg.launch(p.id, q.id, 120, 'attack', { cmd: 1 }), D0 = RH.dbg.launch(q.id, p.id, 100);
+  const L = RH.routeOf(hvRow(H, A0.id)).len, LD = RH.routeOf(hvRow(H, D0.id)).len;
+  hvClock(H, A0.id, L / 2 - 3); hvClock(H, D0.id, LD - L / 2 - 3);
+  // the march mid-route, the siege at its stop
+  const M0 = RH.dbg.launch(mv[0].id, mv[1].id, 60, 'attack', { cmd: 1 }), S0 = RH.dbg.launch(sv[0].id, sv[1].id, nS, 'attack', { cmd: 1 });
+  t.need(A0 && D0 && M0 && S0, 'the four armies set out');
+  hvClock(H, M0.id, RH.routeOf(hvRow(H, M0.id)).len / 2);
+  hvClock(H, S0.id, Math.max(0, RH.stopOf(hvRow(H, S0.id)) - 4));
+  await t.waitFor(() => hvRow(H, A0.id)?.state === 'battle' && hvRow(H, D0.id)?.state === 'battle' && hvRow(H, S0.id)?.state === 'siege' && hvRow(H, M0.id)?.state === 'march', 15000, 'a battle, a siege and a march under way', () => [A0, D0, M0, S0].map((a) => cmSt(H, a.id)).join(' | ') + ` · places ${p.id}↔${q.id}, march ${mv[0].id}→${mv[1].id}, siege ${sv[0].id}→${sv[1].id} · news ${newsOn(H).slice(-6).join(' | ')}`);
+  const n0 = RH.nn | 0, t0 = H.game.worldTime;
+  RH.dbg.peace(VAL, RAB); H.game.net.flush();
+  const home = (id) => { const a = hvRow(H, id); return !a || a.state === 'retreat'; };
+  await t.waitFor(() => home(M0.id) && home(S0.id), cmHl(H) * 1000 + 3000, 'within one think (≤ 1 game hour) the march and the siege go home', () => [M0, S0].map((a) => cmSt(H, a.id)).join(' | '));
+  t.note(`home ${f2(H.game.worldTime - t0)} s of game time after the peace`);
+  t.check([M0, S0].every((a) => RH.dbg.why(a.id) === 'peace'), 'why \'peace\'', [M0, S0].map((a) => `${a.id} '${RH.dbg.why(a.id)}'`).join(' · '));
+  t.check(RH.news.some((r) => r[0] > n0 && r[3] === 'lift' && r[6] === sv[1].id), `the siege of ${sv[1].name} lifted (news)`, newsOn(H).slice(-3).join(' | '));
+  await t.waitFor(() => hvRow(H, A0.id)?.state !== 'battle' && hvRow(H, D0.id)?.state !== 'battle', (MH.war.WAR.battle.round + 8) * 1000, 'the battle ends at its next round', () => `${cmSt(H, A0.id)} | ${cmSt(H, D0.id)}`);
+  await t.waitFor(() => home(A0.id), 6000, 'its cmd side goes home too (peace)', () => cmSt(H, A0.id));
+  await t.waitFor(() => [A0, D0, M0, S0].every((a) => RZ(G).armies.get(a.id)?.state === hvRow(H, a.id)?.state), 2000 + RT(), 'the same on the guest');
+  void S;
+  await wrQuiet(t, H, G);
+  await t.checkDigest(H, G);
+});
+
+def('CM7', {
+  title: 'CM: save mid-campaign — a camp waiting for reinforcements and the column it waits for load with their goals, and go on (plan CM7)',
+  src: 'village', timeout: 300000,
+  expected: 'Two cmd armies of Valadestra (60 each) on one Rabelonia village whose defence makes σ ≈ 0.8 for one alone (1.6 together): the first arrives — σ < startK / boldness, the second (goal take on it) ≤ waitMax hours away: it camps outside (state camp, phase wait, goal wait, ga = the second, why \'reinf\'). The host\'s save loaded into a fresh game of the same seed: the same realmDigestRows (the commander\'s fields — cmd, goal, gs, ga, gt, why, mor, nd — included). That game (its AI paused, the thinks on) one more day: the second joins the camp, which lays the siege of the village (or has taken it) — the same goal, nobody gone home; digest equal on the pair',
+  api: 'game/realms.js arrive (C.4 rules 2, 6) / waitThink / laySiege, game/mut/realms.js cleanArmy / armyRow (commander fields), net/snapshot.js applyWorld',
+}, async (t) => {
+  const { H, G, MH } = await pairCtx(t);
+  const RH = await cmWar(t, H, G);
+  const { from, V } = cmVillage(H, 200);
+  t.need(from && V, 'a Valadestra place and a Rabelonia village joined by road');
+  RH.dbg.garrison(from.id, 300); H.game.net.flush();
+  const W0 = RH.dbg.launch(from.id, V.id, 60, 'attack', { cmd: 1 }), F0 = RH.dbg.launch(from.id, V.id, 60, 'attack', { cmd: 1 });
+  t.need(W0 && F0, 'both set out');
+  RH.dbg.garrison(V.id, cmGarFor(H, MH, V, RH.dbg.power(W0.id) / 0.8)); H.game.net.flush();
+  const stop = RH.stopOf(hvRow(H, W0.id));
+  hvClock(H, F0.id, Math.max(0, stop - 140)); hvClock(H, W0.id, Math.max(0, stop - 4));
+  await t.waitFor(() => hvRow(H, W0.id)?.phase === 'wait', 15000, 'the first camps outside, waiting for the second', () => `${cmSt(H, W0.id)} | ${cmSt(H, F0.id)} · σ ${f2(RH.dbg.sigma(W0.id, V.id))}`);
+  const w = hvRow(H, W0.id);
+  t.check(w.state === 'camp' && w.goal === 'wait' && w.ga === F0.id && w.gs === V.id && w.why === 'reinf', 'camp / wait: goal wait, ga = the second, why \'reinf\'', cmSt(H, W0.id) + ` ga ${w.ga}`);
+  RH.dbg.freeze(true);
+  t.defer(() => RZ(H).dbg.freeze(false));
+  await t.sleep(400);
+  const data = JSON.parse(JSON.stringify(MH.save.buildSaveData(H.game))), saved = realmRowsOn(H, MH);
+  const rowS = data.world?.realms?.armies?.find((q) => q.id === W0.id);
+  t.check(rowS && rowS.goal === 'wait' && rowS.ga === F0.id && rowS.cmd === 1 && rowS.why === 'reinf' && Number.isFinite(rowS.mor), 'the save carries the commander\'s fields', JSON.stringify(rowS && { cmd: rowS.cmd, goal: rowS.goal, gs: rowS.gs, ga: rowS.ga, why: rowS.why, mor: rowS.mor, nd: rowS.nd }));
+  const S = await bootSolo(t, '&start=village', 'solo');
+  t.defer(() => frames.close(S));
+  const MS = await A.mods(S);
+  await t.waitFor(() => S.game.realms?.armies?.size, 15000, 'the solo game\'s kingdoms');
+  let loaded = null;
+  S.game.net.withApply(() => { MS.snapshot.applyWorld(S.game, data.world, 'load'); loaded = JSON.stringify(MS.mrealms.realmDigestRows(S.game)); });
+  t.check(loaded === saved, 'loaded: identical realmDigestRows (goal fields included)', loaded === saved ? `${saved.length} B` : `saved ${saved.length} B · loaded ${loaded.length} B`);
+  const RS = S.game.realms;
+  RS.dbg.stop(true); RS.dbg.stop({ think: false }); RS.dbg.freeze(false);
+  t.need(RS.armies.get(W0.id)?.phase === 'wait', 'the reloaded camp is waiting', JSON.stringify(RS.armies.get(W0.id)?.phase));
+  for (let h = 0; h < 24; h++) { wrSkip(S, 1); await t.sleep(RT() + 150); }
+  const ws = RS.armies.get(W0.id), fs = RS.armies.get(F0.id), whyS = (id) => RS.armies.get(id)?.why || RS.H.why?.get(id) || '';
+  t.log(`reloaded, a day later: ${W0.id} ${ws ? `${ws.state}/${ws.phase} n${ws.n} goal ${ws.goal}:${ws.gs}` : 'gone'} (why '${whyS(W0.id)}') · ${F0.id} ${fs ? `${fs.state}/${fs.phase}` : 'gone'} (why '${whyS(F0.id)}') · ${V.name}: ${RS.owner(V.id) === VAL ? 'taken' : 'Rabelonia\'s'}`);
+  t.check(!fs, 'the second joined the camp', fs ? `${fs.state}/${fs.phase}` : 'merged');
+  t.check((ws && ws.gs === V.id && (ws.state === 'siege' || ws.goal === 'take')) || RS.owner(V.id) === VAL, `the same goal: the siege of ${V.name} laid (or the place taken)`, ws ? `${ws.state}/${ws.phase} goal ${ws.goal}:${ws.gs} n${ws.n}` : `owner ${RS.owner(V.id)}`);
+  t.check(!['odds', 'spent'].includes(whyS(W0.id)), 'nobody went home', whyS(W0.id));
+  RH.dbg.freeze(false);
+  await wrQuiet(t, H, G);
+  await t.checkDigest(H, G);
+});
+
+def('CM8', {
+  title: 'CM: the kill switch — WAR.cmd.on = false gives the old numbers to armies with cmd 1: WR4\'s battle and WR6\'s garrison of half (plan CM8)',
+  src: 'village', timeout: 240000,
+  expected: 'WAR.cmd.on = false on the host. (1) WR4\'s battle with both armies cmd 1 (90 of Valadestra, 40 of Rabelonia, the same road both ways): the stronger wins, the loser retreats, and nothing of the commanders shows — the morale stays 70 on both rows, no think runs (H.stats.think unchanged). (2) A cmd 1 army of 60 takes a Rabelonia village (one with no walls first, else a palisade) (garrison 2): the new garrison is round(n × WAR.siege.hold = 0.5) of the n that took it (not the stay formula) and the rest goes home (retreat), never on to another target; digest equal',
+  api: 'content/war.js WAR.cmd.on, game/command.js isCmd, game/realms.js (every commander rule gated)',
+}, async (t) => {
+  const { H, G, MH } = await pairCtx(t);
+  const RH = await cmWar(t, H, G), CW = MH.war.WAR.cmd;
+  CW.on = false;
+  t.defer(() => { CW.on = true; });
+  const th0 = RH.H.stats.think | 0;
+  // (1) WR4's battle
+  const { p: A, q: B } = cmPair(H);
+  t.need(A && B, 'two enemy places joined by the same road both ways');
+  H.game.net.emit('realm.army', { gar: [[A.id, 150], [B.id, 150]] }); H.game.net.flush();
+  const n0 = RH.nn | 0;
+  const a = RH.dbg.launch(A.id, B.id, 90, 'attack', { cmd: 1 }), b = RH.dbg.launch(B.id, A.id, 40, 'attack', { cmd: 1 });
+  t.need(a && b, 'both armies launched (cmd 1)');
+  let fought = false;
+  for (let k = 0; k < 40 && !fought; k++) { wrSkip(H, 0.5); await t.sleep(200); fought = RH.news.some((q) => q[0] > n0 && q[3] === 'battle'); }
+  t.check(fought, 'they met and fought', newsOn(H).slice(-2).join(' | '));
+  for (let k = 0; k < 20 && !RH.news.some((q) => q[0] > n0 && q[3] === 'won'); k++) { wrSkip(H, 0.25); await t.sleep(200); }
+  const won = RH.news.find((q) => q[0] > n0 && q[3] === 'won');
+  t.check(won && won[4] === VAL, 'the stronger side (90 × 40) won', won ? MH.realms.newsText(H.game, won) : 'no end');
+  const sa = RH.armies.get(a.id), sb = RH.armies.get(b.id);
+  t.check(!sb || sb.state === 'retreat', 'the loser retreats home or was wiped out', sb ? `${sb.n} ${sb.state}` : 'wiped out');
+  t.check((!sa || sa.mor === 70) && (!sb || sb.mor === 70), 'no morale change (the commanders off)', `${sa?.mor} · ${sb?.mor}`);
+  await wrQuiet(t, H, G);
+  RH.dbg.stop({ think: false });
+  H.game.net.emit('realm.rel', { a: VAL, b: RAB, rel: 'war', by: VAL, why: 'debug' }); H.game.net.flush();
+  // (2) the capture
+  const { from, V } = cmVillage(H, 150);
+  t.need(from && V, 'a Valadestra place and a Rabelonia village joined by road');
+  H.game.net.emit('realm.army', { gar: [[from.id, 200], [V.id, 2]] }); H.game.net.flush();
+  t.defer(() => { if (RZ(H).owner(V.id) !== V.k) { RZ(H).dbg.capture(V.id, V.k); H.game.net.flush(); } });
+  const net = H.game.net, emit0 = net.emit, ops = [];
+  let cid = null;
+  t.defer(() => { net.emit = emit0; });
+  net.emit = function (op, d, ...rest) { if (op === 'realm.capture' && d?.sid === V.id) ops.push(['cap', d.n]); else if (op === 'realm.army' && d?.a && d.a.id === cid && !ops.some((o) => o[0] === 'cap')) ops.push(['row', d.a.n]); return emit0.call(this, op, d, ...rest); };
+  const c = RH.dbg.launch(from.id, V.id, 60, 'attack', { cmd: 1 });
+  cid = c?.id;
+  t.need(c, 'the army sets out (cmd 1)');
+  hvClock(H, c.id, Math.max(0, RH.stopOf(hvRow(H, c.id)) - 4));
+  for (let k = 0; k < 40 && RH.owner(V.id) === RAB; k++) { wrSkip(H, 0.5); await t.sleep(RT() + 200); }
+  net.emit = emit0;
+  t.need(RH.owner(V.id) === VAL, `${V.name} taken`, cmSt(H, c.id));
+  const cap = ops.find((o) => o[0] === 'cap'), n = ops.filter((o) => o[0] === 'row').at(-1)?.[1], want = Math.max(1, Math.min(MH.war.capOf(V), Math.round(n * MH.war.WAR.siege.hold)));
+  t.check(cap && cap[1] === want, 'the garrison: half of the winners (round(n × 0.5), up to its most)', `${cap?.[1]} (want ${want}, n ${n})`);
+  const ca = hvRow(H, c.id);
+  t.check(!ca || ca.state === 'retreat', 'the rest go home (no march on)', cmSt(H, c.id));
+  t.check((RH.H.stats.think | 0) === th0, 'no think ran', `${th0} → ${RH.H.stats.think | 0}`);
+  await wrQuiet(t, H, G);
+  CW.on = true;
+  await t.checkDigest(H, G);
+});
+
+// (review M5) a Rabelonia village by road from Valadestra with a Rabelonia neighbour ≤ 600 road tiles (CM3's search): { from, V1, V2 }
+function cmNext(H) {
+  const RH = RZ(H), R = realmOf(H), S = R.settlements;
+  const VL = frontOf(H, RAB, VAL, 'village').filter((s) => RH.owner(s.id) === RAB);
+  for (const v of [...VL.filter((s) => !s.walls), ...VL.filter((s) => s.walls)].slice(0, 16)) {
+    const f = frontOf(H, VAL, RAB).slice(0, 8).find((q) => RH.dbg.route(q.id, v.id)?.road && RH.dbg.route(q.id, v.id).len > 150);
+    const nb = R.roads.filter((r) => (r.a === v.id || r.b === v.id)).map((r) => S[r.a === v.id ? r.b : r.a]).find((q) => RH.owner(q.id) === RAB && RH.dbg.route(v.id, q.id)?.road && RH.dbg.route(v.id, q.id).len <= 600);
+    if (f && nb) return { from: f, V1: v, V2: nb };
+  }
+  return { from: null, V1: null, V2: null };
+}
+// (review M5) two cmd columns of 60 on one village whose defence makes σ ≈ 0.8 for one alone: the first camps outside waiting
+// for the second (140 tiles behind it): { from, V, W0, F0 }
+async function cmWaitCamp(t, H, MH) {
+  const RH = RZ(H), { from, V } = cmVillage(H, 200);
+  t.need(from && V, 'a Valadestra place and a Rabelonia village joined by road');
+  RH.dbg.garrison(from.id, 300); H.game.net.flush();
+  const W0 = RH.dbg.launch(from.id, V.id, 60, 'attack', { cmd: 1 }), F0 = RH.dbg.launch(from.id, V.id, 60, 'attack', { cmd: 1 });
+  t.need(W0 && F0, 'both set out');
+  RH.dbg.garrison(V.id, cmGarFor(H, MH, V, RH.dbg.power(W0.id) / 0.8)); H.game.net.flush();
+  const stop = RH.stopOf(hvRow(H, W0.id));
+  hvClock(H, F0.id, Math.max(0, stop - 140)); hvClock(H, W0.id, Math.max(0, stop - 4));
+  await t.waitFor(() => hvRow(H, W0.id)?.phase === 'wait', 15000, 'the first camps outside, waiting for the second', () => `${cmSt(H, W0.id)} | ${cmSt(H, F0.id)} · σ ${f2(RH.dbg.sigma(W0.id, V.id))}`);
+  return { from, V, W0, F0 };
+}
+
+def('CM9', {
+  title: 'CM: a target taken on the way by a kingdom not at war with it — the army goes on from there with a goal of its own, not home at its next think (review M5)',
+  src: 'village', timeout: 240000,
+  expected: '100 of Valadestra (cmd 1) on a Rabelonia village V1 (a weak Rabelonia place V2 by a road of ≤ 600 tiles from it, every other Rabelonia place near too strong to try); just before it gets there V1 is taken by a third kingdom (neutral to Valadestra), its thinks paused: at its arrival it marches on from V1 (continueFrom: goal take, gs = its new target, why \'cont\'); its thinks on again, two game hours later it still goes for that place (never home with "objetivo cumprido" / "paz assinada": its goal is the new place); digest equal',
+  api: 'game/realms.js arrive (not at war: continueFrom for the commander) / continueFrom / armyThink (rule 2 goalValid on gs) / retarget (cmd: the goal follows the new place)',
+}, async (t) => {
+  const { H, G } = await pairCtx(t);
+  const RH = await cmWar(t, H, G), R = realmOf(H), S = R.settlements;
+  const { from, V1, V2 } = cmNext(H);
+  t.need(from && V1 && V2, 'a Rabelonia village by road from Valadestra, with a Rabelonia neighbour ≤ 600 road tiles');
+  const X = R.kingdoms.findIndex((K, k) => K && k !== VAL && k !== RAB && !RH.atWar(VAL, k) && S.some((s) => RH.owner(s.id) === k));
+  t.need(X >= 0, 'a third kingdom not at war with Valadestra');
+  const strong = S.filter((q) => RH.owner(q.id) === RAB && q.id !== V1.id && q.id !== V2.id && hvD(H, q.x, q.y, V1.x, V1.y) < 1500).map((q) => [q.id, 900]);
+  for (let i = 0; i < strong.length; i += 40) H.game.net.emit('realm.army', { gar: strong.slice(i, i + 40) });
+  H.game.net.emit('realm.army', { gar: [[from.id, 300], [V1.id, 4], [V2.id, 2]] }); H.game.net.flush();
+  const a0 = RH.dbg.launch(from.id, V1.id, 100, 'attack', { cmd: 1 });
+  t.need(a0, 'the army sets out');
+  t.defer(() => { const Q = RZ(H); if (Q.owner(V1.id) !== RAB) { Q.dbg.capture(V1.id, RAB); H.game.net.flush(); } });
+  RH.dbg.stop({ think: true });
+  hvClock(H, a0.id, Math.max(0, RH.stopOf(hvRow(H, a0.id)) - 4));
+  RH.dbg.capture(V1.id, X); H.game.net.flush();
+  t.need(RH.owner(V1.id) === X, `${V1.name} taken by kingdom ${X}`);
+  t.note(`${a0.id} ${from.name} → ${V1.name} (taken by kingdom ${X}) · V2 ${V2.name} (${f2(RH.dbg.route(V1.id, V2.id).len)} road tiles)`);
+  const away = () => { const a = hvRow(H, a0.id); return !a || a.state !== 'march' || a.target !== V1.id; };
+  for (let k = 0; k < 12 && !away(); k++) { wrSkip(H, 0.25); await t.sleep(RT() + 200); }
+  const a1 = hvRow(H, a0.id), T2 = a1?.target;
+  t.check(a1 && a1.state === 'march' && a1.mission === 'attack' && T2 !== V1.id && RH.owner(T2) === RAB, 'at its arrival: on to a Rabelonia place from there', cmSt(H, a0.id));
+  t.check(a1 && a1.goal === 'take' && a1.gs === T2 && RH.dbg.why(a0.id) === 'cont', 'its goal follows: take the new place, why \'cont\'', cmSt(H, a0.id));
+  RH.dbg.stop({ think: false });
+  const t0 = H.game.worldTime;
+  for (let k = 0; k < 4; k++) { wrSkip(H, 0.5); await t.sleep(RT() + 200); }
+  const a2 = hvRow(H, a0.id), still = (a2 && a2.gs === T2 && a2.state !== 'retreat' && a2.target === T2) || RH.owner(T2) === VAL;
+  t.check(still, `${f2((H.game.worldTime - t0) / cmHl(H))} game hours later: still going for ${S[T2]?.name}`, cmSt(H, a0.id));
+  t.check(!['goal', 'peace'].includes(RH.dbg.why(a0.id)), 'never home with "objetivo cumprido" / "paz assinada"', RH.dbg.why(a0.id));
+  await wrQuiet(t, H, G);
+  if (T2 >= 0 && RH.owner(T2) !== RAB) RH.dbg.capture(T2, RAB);
+  RH.dbg.capture(V1.id, RAB); H.game.net.flush();
+  await t.checkDigest(H, G);
+});
+
+def('CM10', {
+  title: 'CM: two columns on one place by different roads join — a camp waiting on the far side of the walls takes the second in, and the siege is laid (review M5)',
+  src: 'village', timeout: 300000,
+  expected: 'Two cmd armies of Valadestra (60 each) on one Rabelonia village (σ ≈ 0.8 alone, 1.6 together): the first camps outside waiting for the second (C.4 rule 6); its camp is moved to the other side of the walls (where a column by another road stops: > 20 tiles from where the second will stop). The second arrives: it joins the camp wherever it is (C.4 rule 2: numbers add up, the second\'s row gone, never a second camp waiting for the first), and the camp, woken, lays the siege of the village (or has taken it); nobody goes home; digest equal',
+  api: 'game/realms.js arrive (C.4 rule 2: any wait camp at the place) / mergeInto / waitThink / laySiege',
+}, async (t) => {
+  const { H, G, MH } = await pairCtx(t);
+  const RH = await cmWar(t, H, G);
+  const { V, W0, F0 } = await cmWaitCamp(t, H, MH);
+  const w = hvRow(H, W0.id), g = RH.routeOf(hvRow(H, F0.id)), fs = hvAt(g, RH.stopOf(hvRow(H, F0.id)));
+  const x = Math.round((2 * V.x - w.x) * 100) / 100, y = Math.round((2 * V.y - w.y) * 100) / 100; // (the other side of the walls)
+  H.game.net.emit('realm.army', { a: { ...w, x, y } }); H.game.net.flush();
+  const d = hvD(H, x, y, fs[0], fs[1]);
+  t.need(d > 20, 'the camp more than 20 tiles from where the second stops', `${f2(d)} tiles`);
+  t.note(`${W0.id} waits at ${V.name} on the far side (${f2(d)} tiles from the second's stop) for ${F0.id}`);
+  let camp2 = false;
+  const wt = t.watch(() => { const f = hvRow(H, F0.id); if (f?.state === 'camp') camp2 = true; }, 50);
+  for (let h = 0; h < 8 && hvRow(H, F0.id); h++) { wrSkip(H, 1); await t.sleep(RT() + 200); }
+  for (let k = 0; k < 4 && hvRow(H, W0.id)?.state === 'camp'; k++) { wrSkip(H, 0.25); await t.sleep(RT() + 200); }
+  wt.stop();
+  const ws = hvRow(H, W0.id);
+  t.check(!hvRow(H, F0.id) && !camp2, 'the second joined the camp (never a camp of its own)', `${cmSt(H, F0.id)}${camp2 ? ' · it camped' : ''}`);
+  t.check((ws && ws.n0 >= 120 && ws.gs === V.id && ws.state === 'siege') || RH.owner(V.id) === VAL, `the siege of ${V.name} laid with both (or the place taken)`, cmSt(H, W0.id) + ` n0 ${ws?.n0}`);
+  t.check(!['odds', 'spent'].includes(RH.dbg.why(W0.id)) && !['odds', 'spent'].includes(RH.dbg.why(F0.id)), 'nobody went home', `${RH.dbg.why(W0.id)} · ${RH.dbg.why(F0.id)}`);
+  await wrQuiet(t, H, G);
+  if (RH.owner(V.id) !== RAB) { RH.dbg.capture(V.id, RAB); H.game.net.flush(); }
+  await t.checkDigest(H, G);
+});
+
+def('CM11', {
+  title: 'CM: a camp waiting at a place joins its own kingdom\'s siege laid there meanwhile — never beside it until it gives up (review M5)',
+  src: 'village', timeout: 240000,
+  expected: 'Two cmd armies of Valadestra (60 each) on one Rabelonia village (σ ≈ 0.8 alone): the first camps outside waiting for the second (sent back to the start of its road). A third army of Valadestra (30, cmd 0: no σ test) arrives and lays the siege. Within two game hours the waiting camp\'s think joins that siege: the camp\'s row gone, the siege\'s numbers grown by the camp\'s (n0 = 30 + 60), never home with "odds"; digest equal',
+  api: 'game/realms.js waitThink (own siege at the place: mergeInto) / mergeInto / arrive (cmd 0: laySiege)',
+}, async (t) => {
+  const { H, G, MH } = await pairCtx(t);
+  const RH = await cmWar(t, H, G);
+  const { from, V, W0, F0 } = await cmWaitCamp(t, H, MH);
+  hvClock(H, F0.id, 0); // (the awaited one far away now)
+  const wn = hvRow(H, W0.id).n, C0 = RH.dbg.launch(from.id, V.id, 30, 'attack');
+  t.need(C0, 'the third sets out');
+  hvClock(H, C0.id, Math.max(0, RH.stopOf(hvRow(H, C0.id)) - 4));
+  await t.waitFor(() => hvRow(H, C0.id)?.state === 'siege', 15000, 'the third lays the siege', () => `${cmSt(H, C0.id)} | ${cmSt(H, W0.id)}`);
+  const t0 = H.game.worldTime;
+  for (let k = 0; k < 5 && hvRow(H, W0.id); k++) { wrSkip(H, 0.5); await t.sleep(RT() + 200); }
+  const c = hvRow(H, C0.id);
+  t.check(!hvRow(H, W0.id) && (H.game.worldTime - t0) / cmHl(H) <= 2.55, 'the camp joined the siege within two game hours', `${cmSt(H, W0.id)} · ${f2((H.game.worldTime - t0) / cmHl(H))} h`);
+  t.check(c && c.n0 === 30 + wn, 'the siege took its numbers in (n0 = 30 + the camp\'s)', `${c ? `n ${c.n} n0 ${c.n0}` : 'siege gone'} (camp ${wn})`);
+  t.check(RH.dbg.why(W0.id) !== 'odds', 'never home with "odds"', RH.dbg.why(W0.id));
+  await wrQuiet(t, H, G);
+  await t.checkDigest(H, G);
+});
+
+def('CM12', {
+  title: 'CM: a muster that sets out at musterWait short of its need (≥ 85 %) keeps going — its first think does not turn it back (review M5)',
+  src: 'village', timeout: 300000,
+  expected: 'Valadestra raises a campaign on a Rabelonia place (dbg.attack: nd = takeK / boldness × its defence, contingents joining at the muster); the contingents\' rows are deleted and the muster\'s numbers set to 90 % of nd: at WAR.musterWait it sets out (C.3: ≥ 85 % of nd) with nk = its share; two game hours later (two thinks) it still marches on the place (or besieges it) — never home with "odds" (C.5 rule 4 against need × nk); digest equal',
+  api: 'game/realms.js simStep (musters: C.3, depart nk) / armyThink (rule 4 × nk), game/mut/realms.js nk',
+}, async (t) => {
+  const { H, G, MH } = await pairCtx(t);
+  const RH = await cmWar(t, H, G);
+  const front = frontOf(H, VAL, RAB).slice(0, 8);
+  H.game.net.emit('realm.army', { gar: front.map((s) => [s.id, MH.war.capOf(s)]) }); H.game.net.flush();
+  const gar = () => front.map((s) => [s.id, RH.armies.get('g' + s.id).n]);
+  const T = frontOf(H, RAB, VAL).find((s) => RH.owner(s.id) === RAB);
+  t.need(T, 'a Rabelonia place');
+  const gT = RH.armies.get('g' + T.id).n;
+  let M = null, joins = [];
+  for (const k of [1, 2, 3, 5, 8, 12, 18, 27]) {
+    const g0 = gar();
+    RH.dbg.garrison(T.id, Math.min(MH.war.capOf(T) * 3, Math.max(4, gT) * k)); H.game.net.flush();
+    if (!RH.dbg.attack(VAL, T.id)) continue;
+    H.game.net.flush();
+    const rows = fieldOn(H).filter((a) => a.k === VAL);
+    M = rows.find((a) => a.phase === 'muster');
+    joins = M ? rows.filter((a) => a.grp === M.id && a.mission === 'join') : [];
+    if (M && joins.length) break;
+    for (const a of rows) H.game.net.emit('realm.army', { del: a.id });
+    H.game.net.emit('realm.army', { gar: g0 }); H.game.net.flush();
+    M = null; joins = [];
+  }
+  t.need(M && joins.length, 'a muster with contingents coming');
+  for (const a of joins) H.game.net.emit('realm.army', { del: a.id });
+  const n90 = Math.ceil(M.n * 0.9 * M.nd / RH.dbg.power(M.id));
+  H.game.net.emit('realm.army', { a: { ...hvRow(H, M.id), n: n90, n0: n90 } }); H.game.net.flush();
+  const share = RH.dbg.power(M.id) / M.nd;
+  t.need(share >= 0.85 && share < 1, 'the muster at 85–100 % of its need', f2(share));
+  t.note(`muster ${M.id} (${n90}, ${f2(share * 100)} % of nd ${M.nd}) → ${T.name}`);
+  for (let h = 0; h < 15 && hvRow(H, M.id)?.phase === 'muster'; h++) { wrSkip(H, 1); await t.sleep(RT() + 200); }
+  const a1 = hvRow(H, M.id);
+  t.check(a1 && a1.state === 'march' && a1.target === T.id && a1.nk >= 0.85 && a1.nk < 1, 'at musterWait it set out with nk (its share)', cmSt(H, M.id) + ` nk ${a1?.nk}`);
+  for (let k = 0; k < 4; k++) { wrSkip(H, 0.5); await t.sleep(RT() + 200); }
+  const a2 = hvRow(H, M.id);
+  t.check((a2 && a2.target === T.id && ['march', 'siege', 'battle'].includes(a2.state)) || RH.owner(T.id) === VAL, 'two game hours later: still on its campaign', cmSt(H, M.id));
+  t.check(RH.dbg.why(M.id) !== 'odds', 'never home with "odds"', RH.dbg.why(M.id));
+  await wrQuiet(t, H, G);
+  if (RH.owner(T.id) !== RAB) { RH.dbg.capture(T.id, RAB); H.game.net.flush(); }
   await t.checkDigest(H, G);
 });
 

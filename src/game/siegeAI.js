@@ -383,7 +383,7 @@ function liveVerdict(game, F) {
   const W = SG.wallK[wk] * (open && wk !== 'none' ? SG.breachK : gate ? SG.gateK : towers ? SG.towerK : 1);
   const row = F.army ? RR?.armies?.get(F.id) : null, hl = (game.env?.dayLength || 780) / 24;
   const n = row ? Math.max(0, row.n - Math.max(0, (F.dead | 0) - (F.repDead | 0))) : F.n;
-  return { aPow: powerOf(n, F.lv), dPow: powerOf(def ? def.n : 0, lv), W, open, gate, towers, hrs: row ? (G.hrs0 || 0) + F.T / hl : 0, share: row ? n / Math.max(1, row.n0) : F.n / Math.max(1, F.n0) };
+  return { aPow: powerOf(n, F.lv), dPow: powerOf(def ? def.n : 0, lv), W, open, gate, towers, hrs: row ? (G.hrs0 || 0) + F.T / hl : 0, share: row ? n / Math.max(1, row.n0) : F.n / Math.max(1, F.n0), cmd: !!(row?.cmd && RW.cmd?.on !== false), mor: row ? row.mor : 70 }; // (cmd: the commander's morale counts — M5)
 }
 // the next point of a column's way round the walls to its camp: waypoints on the arc at the camp's distance from the place's
 // middle, every 30° from the angle it set out at (G.arc: that angle and the way round — the shorter), each passed once

@@ -13,7 +13,12 @@
 //                t0, d0, v (a march: worldTime and distance along the route at its start, tiles / s — the position is
 //                derived from the clock on every peer), x, y, eng [treb, cat, ram, tower], foe (army id), since, phase,
 //                bp (engine build points), hrs, dw, dn, bn, live, gd (its general fell on the ground: 1), bx, by (a
-//                battle's centre), sd (a siege's side of the walls: −1, or an index of game/command.js SIDES) }
+//                battle's centre), sd (a siege's side of the walls: −1, or an index of game/command.js SIDES); the commander
+//                (docs/ref/ARMY-AI-PLAN.md B.2, M5): cmd (1: the army thinks — game/realms.js armyThink), goal 'take' |
+//                'relieve' | 'wait' | 'return' | '' (the general's goal, kept until done), gs (its place), ga (its army:
+//                the friend awaited), gt (worldTime it was set), why (the last decision's reason), mor (campaign morale
+//                0..100), nd (the power the campaign needs), nk (a march its muster sent at musterWait short of nd: the
+//                share of it accepted, 0.85..1 — 0: all of it) }
 //   scar  Map sid → worldTime  (a siege there ended: the walls stay broken for a while)
 //   news  [[n, day, hour×10, type, a, b, sid, x]]  the last WAR.news events (mural lists, notices)
 // Ops: realm.start · realm.day · realm.rel · realm.army · realm.wall · realm.capture · realm.fall
@@ -30,6 +35,7 @@ const str = (v, n = 24) => (typeof v === 'string' ? v.slice(0, n) : '');
 const r2 = (v) => Math.round(num(v) * 100) / 100;
 export const relKey = (a, b) => (a < b ? `${a}.${b}` : `${b}.${a}`);
 export const STATES = ['home', 'march', 'camp', 'siege', 'battle', 'retreat'];
+export const GOALS = ['take', 'relieve', 'block', 'hold', 'wait', 'return'];
 const realmOf = (game) => game.towns?.realm || null;
 
 // ---------- state ----------
@@ -71,7 +77,7 @@ const ENG0 = () => [0, 0, 0, 0];
 export function homeArmy(game, sid, n = null) {
   const s = realmOf(game)?.settlements[sid];
   return { id: 'g' + sid, k: ownerOf(game, sid), home: sid, n: n == null ? Math.round(capOf(s) * WAR.init) : n, n0: 0, lv: 1, state: 'home', target: -1, mission: '', path: null,
-    t0: 0, d0: 0, v: 0, x: s.x, y: s.y, eng: ENG0(), foe: '', since: 0, phase: '', bp: 0, hrs: 0, dw: 0, dn: 0, bn: 0, live: 0, grp: '', gd: 0, bx: 0, by: 0, sd: -1 };
+    t0: 0, d0: 0, v: 0, x: s.x, y: s.y, eng: ENG0(), foe: '', since: 0, phase: '', bp: 0, hrs: 0, dw: 0, dn: 0, bn: 0, live: 0, grp: '', gd: 0, bx: 0, by: 0, sd: -1, cmd: 0, goal: '', gs: -1, ga: '', gt: 0, why: '', mor: WAR.cmd?.mor?.start ?? 70, nd: 0, nk: 0 };
 }
 export function cleanArmy(game, o) {
   if (!o || typeof o !== 'object' || typeof o.id !== 'string' || !/^[ga]\w{1,12}$/.test(o.id)) return null;
@@ -82,7 +88,7 @@ export function cleanArmy(game, o) {
   a.id = o.id; a.k = int(o.k, a.k); a.n0 = Math.max(0, int(o.n0)); a.lv = Math.max(1, int(o.lv, 1));
   a.state = STATES.includes(o.state) ? o.state : 'home';
   a.target = S[int(o.target, -1)] ? int(o.target) : -1;
-  a.mission = ['attack', 'relief', 'join', 'return', ''].includes(o.mission) ? o.mission : '';
+  a.mission = ['attack', 'relief', 'join', 'return', 'defend', ''].includes(o.mission) ? o.mission : '';
   if (o.path && Array.isArray(o.path.r) && S[int(o.path.f, -1)]) {
     a.path = { f: int(o.path.f), r: o.path.r.slice(0, 120).map((v) => int(v)) };
     if (Array.isArray(o.path.c) && S[int(o.path.t, -1)]) { a.path.t = int(o.path.t); a.path.c = o.path.c.slice(0, 400).map((v) => int(v)); } // (across country: macro cells)
@@ -94,10 +100,14 @@ export function cleanArmy(game, o) {
   a.live = o.live ? 1 : 0; a.grp = str(o.grp, 14); a.gd = o.gd ? 1 : 0; // (gd: its general fell on the ground — kept through hand-overs and saves)
   a.bx = r2(o.bx); a.by = r2(o.by); // (a battle's centre: each side deploys WAR.battle.gap / 2 from it — game/realms.js startBattle)
   { const sd = int(o.sd, -1); a.sd = sd >= 0 && sd <= 3 ? sd : -1; } // (a siege's side of the walls: game/command.js SIDES — realms.js chooseSide)
+  // (the commander — M5: every field has a default, an old save loads as cmd 0)
+  a.cmd = o.cmd === 1 ? 1 : 0; a.goal = GOALS.includes(o.goal) ? o.goal : ''; a.gs = S[int(o.gs, -1)] ? int(o.gs) : -1; a.ga = str(o.ga, 14); a.gt = r2(o.gt);
+  a.why = str(o.why, 8); a.mor = Math.max(0, Math.min(100, int(o.mor, a.mor))); a.nd = Math.max(0, r2(o.nd)); a.nk = Math.max(0, Math.min(1, r2(o.nk)));
   return a;
 }
 export const armyRow = (a) => ({ id: a.id, k: a.k, home: a.home, n: a.n, n0: a.n0, lv: a.lv, state: a.state, target: a.target, mission: a.mission, path: a.path ? pathRow(a.path) : null,
-  t0: a.t0, d0: a.d0, v: a.v, x: a.x, y: a.y, eng: a.eng.slice(), foe: a.foe, since: a.since, phase: a.phase, bp: a.bp, hrs: a.hrs, dw: a.dw, dn: a.dn, bn: a.bn, live: a.live, grp: a.grp, gd: a.gd ? 1 : 0, bx: a.bx || 0, by: a.by || 0, sd: a.sd >= 0 ? a.sd : -1 });
+  t0: a.t0, d0: a.d0, v: a.v, x: a.x, y: a.y, eng: a.eng.slice(), foe: a.foe, since: a.since, phase: a.phase, bp: a.bp, hrs: a.hrs, dw: a.dw, dn: a.dn, bn: a.bn, live: a.live, grp: a.grp, gd: a.gd ? 1 : 0, bx: a.bx || 0, by: a.by || 0, sd: a.sd >= 0 ? a.sd : -1,
+  cmd: a.cmd ? 1 : 0, goal: a.goal || '', gs: a.gs >= 0 ? a.gs : -1, ga: a.ga || '', gt: a.gt || 0, why: a.why || '', mor: Number.isFinite(a.mor) ? a.mor : 70, nd: a.nd || 0, nk: a.nk || 0 });
 function pathRow(p) {
   const o = p.c ? { f: p.f, r: p.r.slice(), t: p.t, c: p.c.slice() } : { f: p.f, r: p.r.slice() };
   if (p.w?.length) { o.w = p.w.slice(); o.s = p.s; }

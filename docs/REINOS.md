@@ -2019,6 +2019,59 @@ Um cerco é **um** cerco nas duas camadas: o mesmo lado da muralha, o mesmo acam
   ≥ 60° da estrada e confere que a coluna nunca entra além de cos 15° do raio. SC3 confere que, sem o lugar pronto,
   não volta ao chão. WR5 confere o acampamento a até 30 tiles do fim da estrada e a raio + 14 ± 2 do centro.
 
+### O comandante (plano dos exércitos, etapa M5 — `docs/ref/ARMY-AI-PLAN.md`)
+
+Cada exército de campanha tem um general que **conta antes de se comprometer** e **guarda o objetivo** até cumpri-lo, vê-lo
+impossível ou ser claramente vencido. As regras ficam em `game/realms.js` (`armyThink`, `arrive`, `continueFrom`), as contas
+em `game/command.js` (puras). `WAR.cmd.on = false` desliga tudo: as linhas com comandante fazem exatamente como antes.
+
+- **Quem tem comandante**: `cmd` 1 na linha da 3a — os exércitos dos planos (`sendForce`, também `dbg.attack`);
+  `dbg.launch` só com `{ cmd: 1 }`. Os campos novos (save e digest; um save antigo carrega como `cmd` 0): `goal` (`take`
+  tomar, `relieve` socorrer, `wait` esperar reforço, `return` voltar), `gs` (o lugar), `ga` (o exército esperado), `gt`
+  (quando), `why` (a razão da última decisão), `mor` (moral da campanha 0..100, começa em 70) e `nd` (a força que a
+  campanha precisa). A missão `defend` já é aceita (M6).
+- **Quando pensa**: a cada hora de jogo, no seu minuto (um hash do id), e logo num evento — o reforço que chegou, o fim de
+  uma batalha, uma paz (`H.wake`, só no host); no máximo 6 por passo, o resto no seguinte. Só emite a linha quando decide.
+- **As contas**: força `P` = soldados × nível × (0,75 + 0,5 × moral / 100); chances no campo ρ = (P + ½ apoio) × terreno
+  contra o mesmo do outro lado (apoio: os exércitos amigos a até 2 h; terreno 1,15 a até 60 tiles de um lugar murado
+  seu, 1,1 num acampamento de cerco montado); quem vence com ρ fica com √(1 − 0,8 / ρ²); contra um lugar σ = P / a
+  defesa atrás dos muros; a **ousadia** de cada reino (0,85 a 1,15, um hash do mundo) divide as metas de ataque.
+- **A reunião**: sai só com os contingentes chegados e a força `nd` (o ataque pede 1,5 / ousadia × a defesa); no fim do
+  prazo (12 h) sai com 85 % dela, senão a campanha é desfeita — os soldados voltam à guarnição ("odds"). Os contingentes
+  vêm dos lugares mais perto da reunião pela estrada.
+- **Na estrada** (a cada hora): o que espera ter lá — sua força × o que sobraria de cada exército inimigo cujo caminho
+  passa a até 30 tiles do seu antes de ele chegar — contra 1,5 / ousadia × a defesa. Sem isso, e sem outro exército do
+  reino indo ao mesmo lugar em até 8 h, volta: **"recuou: inimigo forte demais"**.
+- **Na chegada**: σ ≥ 1,2 / ousadia → o cerco. Senão, com um exército do reino a caminho dali em até 8 h, acampa diante
+  do lugar (fase `wait`, **"aguardando reforços"**); o que chega se junta ao acampamento, que pensa na hora e cerca com os
+  números somados. Sem ninguém vindo (ou passadas as 8 h): segue para outro alvo ou volta.
+- **Depois de tomar**: fica de guarnição `min(máximo, max(⌈máximo × WAR.keep⌉, 35 % do exército))` (antes: a metade);
+  com ≥ 12 soldados e moral ≥ 40, o **mesmo exército segue** para o próximo lugar (`continueFrom`: pela estrada a até 1100
+  tiles do lugar tomado, o de maior valor − estrada / 600 que ele pode tomar — vila 1, castelo 2, cidade 3, capital + 1,
+  lugar que já foi seu + 1,5), o caminho começando no acampamento (**"segue a campanha"**); senão volta (moral + 10).
+- **Batalhas por números**: a moral conta nas baixas; quem vence ganha 12 de moral, quem perde 20; o vencedor com
+  comandante persegue (o perdedor perde mais 15 % × (ρ − 1), até 15 %); depois da 2ª rodada, o lado com comandante e
+  ρ < 0,6 sai do campo (volta, −10, sem perseguição). O vencedor **pensa antes de seguir**: só vai ao alvo com σ ≥ 1,2 /
+  ousadia; senão vai a um cerco do reino a até 600 tiles, segue de um lugar onde esteja, ou volta. Dois reinos que fizeram
+  as pazes no meio de uma batalha param na rodada seguinte (todos os exércitos).
+- **Cercos**: desistir custa 10 de moral; com moral abaixo de 25 o cerco é levantado (as duas camadas: `siegeVerdict`)
+  e a marcha volta (**"exército desgastado"**).
+- **Paz**: assim que a relação muda, os exércitos com comandante cujo objetivo é do outro reino pensam: a marcha volta, o
+  cerco é levantado (**"paz assinada"**).
+- **Os planos** não sorteiam mais o alvo a cada dia: o mesmo alvo até ser tomado ou abandonado (um hash do mundo, do reino
+  e do lugar desempata).
+- **Mural** (Exército): a linha da campanha mostra a razão da última decisão e "aguardando reforços diante de …".
+- **Depuração** (`game.realms.dbg`): `launch(de, alvo, n, missão, { cmd, goal, mor, nd })`, `think(id)`, `odds(a, b)` →
+  `{ ρ, PA, PB, supA, supB, TA, TB }`, `why(id)` (também de um exército que já sumiu), `sigma(id, lugar)`, `bold(k)`,
+  `power(id)`; `stop({ plan, diplo, think })` (`stop(true)` para os pensamentos também).
+- Testes **CM1–CM8**: CM1 um dia de planos e pensamentos: a campanha mantém o mesmo `gs` · CM2 a vila fica três vezes mais
+  forte no meio do caminho: nunca cerca, volta com "odds" · CM3 tomada com 200: a guarnição da fórmula, em ≤ 2 h o mesmo
+  exército marcha sobre a vizinha fraca · CM4 vence uma batalha no caminho e nunca cerca o castelo (σ baixo) · CM5 os
+  contingentes apagados: a reunião espera 12 h e é desfeita com "odds", sem marcha · CM6 paz: a marcha e o cerco voltam
+  em ≤ 1 h, a batalha acaba na rodada seguinte · CM7 save com um acampamento esperando e o exército que ele espera: o
+  mesmo digest, e o jogo carregado continua (junta e cerca) · CM8 `WAR.cmd.on = false`: a batalha do WR4 e a guarnição da
+  metade (WR6) como antes.
+
 ### Mira automática, golpes e paredes, caminhos (pedido do dono depois de jogar a escaramuça — vale para o jogo todo)
 
 - **A fila da mira automática** (`combat.js aimClass`): **0** os hostis (monstros, saqueadores, bichos hostis, o soldado

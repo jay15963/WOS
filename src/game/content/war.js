@@ -91,11 +91,29 @@ export const WAR = {
   news: 60,              // news kept (the mural's lists)
   // ---------- the commanders (docs/ref/ARMY-AI-PLAN.md C.1) ----------
   cmd: {
-    on: true,            // the kill switch: false → today's behaviour (M4: the siege side chosen at the arrival — sd −1)
+    on: true,            // the kill switch: false → today's behaviour for every army (M4: the siege side chosen at the arrival
+                         // — sd −1; M5: rows with cmd 1 behave as cmd 0 — no thinks, no morale, the old capture / muster)
     // a live column a player attacks stops to fight (phase 'halt', v 0 — on the map too): when ≥ share of its living
     // soldiers have a player foe; it marches on after `quiet` s with no player hit, or after `max` s at most; then no new
     // halt for `cd` s (s of game time)
     halt: { share: 0.25, quiet: 10, max: 40, cd: 60 },
+    // M5 — the per-army brain (rows with cmd 1: game/realms.js armyThink; the maths in game/command.js)
+    every: 1,            // game hours between thinks of a field army (each at its own minute: a hash of its id)
+    thinkCap: 6,         // thinks per simulation step (the rest wait for the next one)
+    morK: [0.75, 0.5],   // power × (0.75 + 0.5 · mor / 100) — cmd armies only
+    mor: { start: 70, win: 12, lose: -20, take: 10, lift: -10, withdraw: -10, low: 25, cont: 40 }, // campaign morale 0..100
+    surviveK: 0.8,       // s(ρ) = sqrt(max(0, 1 − 0.8 / ρ²)): what is left of a winner at odds ρ (ρ ≤ 1: nothing)
+    supH: 2, supK: 0.5,  // support: friendly field armies within 2 game hours count half
+    holdK: 1.15,         // terrain: an army within 60 tiles of its own walled place
+    campK: 1.1,          // a siege camp past campHours
+    takeK: 1.5,          // what a campaign needs: takeK / boldness × the defence
+    startK: 1.2,         // what an arrival needs to lay the siege (σ = P / defence)
+    push: 1.2,           // a battle's winner goes on to its target only with σ ≥ push / boldness
+    cont: 1.5,           // a next target (after a capture, an arrival) needs P / cont ≥ its defence / boldness
+    disengage: 0.6,      // a cmd side withdraws from a battle by numbers below these odds after round 2
+    waitMax: 8, stick: 1.0, // game hours an army waits at a target for the others coming; utility margin to switch goal
+    stayShare: 0.35,     // a capture: what stays (≥ WAR.keep share of the place's most)
+    pursuit: 0.15,       // a cmd winner's pursuit: the loser loses pursuit × clamp(ρ − 1, 0, 1) of what is left
   },
 };
 
