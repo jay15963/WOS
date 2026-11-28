@@ -16155,7 +16155,8 @@ const gcAD = (F, O) => Math.hypot(F.anchor.x - O.anchor.x, F.anchor.y - O.anchor
 const gcSt = (H, F) => { const d = H.game.warfare.debug(F.id); return d ? `${F.id} ${d.phase} n${d.n} mor ${d.morale} ${d.stance ? `${d.stance.st} r ${d.stance.r} e ${d.stance.e} h ${d.stance.h} vol ${d.stance.vol}${d.stance.forced ? ' forced' : ''}` : 'no stance'}` : `${F.id} gone`; };
 // a row-backed battle (HV2's meeting, bfMeet) whose rows carry the stance hint st 'd' on `ids` (M6 writes it: until then a
 // test hook — every row put in the host's map for those ids gets st 'd'; st is no part of the row's digest)
-function gcHint(t, H, ids) {
+function gcHint(t, H, ids, G) {
+  if (G) gcHint(t, G, ids); // (st is in the row digest since M6: the hint on both peers)
   const M = RZ(H).armies, set0 = M.set;
   M.set = function (k, v) { if (v && ids.includes(k)) v.st = 'd'; return set0.call(this, k, v); };
   for (const id of ids) { const a = M.get(id); if (a) a.st = 'd'; }
@@ -16178,7 +16179,7 @@ def('GC1', {
       A = a; B = b;
       const pa = RH.dbg.power(a.id), p1 = RH.dbg.power(b.id) / Math.max(1, hvRow(H, b.id).n), nb = Math.max(8, Math.round((0.9 * pa) / Math.max(1e-6, p1)));
       H.game.net.emit('realm.army', { a: { ...hvRow(H, b.id), n: nb, n0: nb } }); H.game.net.flush();
-      gcHint(t, H, [b.id]);
+      gcHint(t, H, [b.id], G);
     },
   });
   t.note(`${A.id} ${hvRow(H, A.id)?.n} (power ${f2(RH.dbg.power(A.id))}) against ${B.id} ${hvRow(H, B.id)?.n} (power ${f2(RH.dbg.power(B.id))})`);
@@ -16339,7 +16340,7 @@ def('GC5', {
   const r = await nearWar(t, { H, G });
   const W = H.game.warfare;
   let A = null, B = null;
-  const m = await bfMeet(t, H, G, MH, MG, r, { na: 48, nb: 40, onLaunch: (a, b) => { A = a; B = b; gcHint(t, H, [a.id, b.id]); } });
+  const m = await bfMeet(t, H, G, MH, MG, r, { na: 48, nb: 40, onLaunch: (a, b) => { A = a; B = b; gcHint(t, H, [a.id, b.id], G); } });
   await t.waitFor(() => [A, B].every((q) => W.forces.get(q.id)?.kind === 'battle'), 6000 + RT(), 'both forces on the ground as a battle', () => `${m.st(A)} | ${m.st(B)}`);
   const FA = W.forces.get(A.id), FB = W.forces.get(B.id);
   await t.waitFor(() => FA.phase === 'advance' && FB.phase === 'advance' && FA.cmd?.st === 'hold' && FB.cmd?.st === 'hold', 90000, 'both sides hold in advance', () => `${gcSt(H, FA)} | ${gcSt(H, FB)}`);
