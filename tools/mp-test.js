@@ -13284,7 +13284,7 @@ def('SC2', {
   t.need(arc && arc.n >= 10, 'the column walked to its camp (anchor samples)', arc ? `${arc.n}` : 'none');
   { let da = arc.ac - arc.a0; da = Math.abs(Math.atan2(Math.sin(da), Math.cos(da))) * 180 / Math.PI;
     t.log(`round the walls ${f2(da)}° · from ${f2(arc.r0)} to the camp at ${f2(arc.rc)} from the centre · nearest ${f2(arc.min)}`);
-    t.need(da >= 40, 'its camp far enough round the walls to tell an arc from a straight walk (≥ 40°)', `${f2(da)}°`);
+    t.need(da >= 40, `its camp far enough round the walls to tell an arc from a straight walk (≥ 40°) · ${f2(da)}° · from ${f2(arc.r0)} (n ${arc.n}) · side ${W.debug(a0.id)?.siege?.side ?? '?'}`, `${f2(da)}°`);
     const lo = Math.min(arc.r0, arc.rc) * Math.cos(Math.PI / 12) - 1.5;
     t.check(arc.min >= lo, 'its anchor never comes in past the 30° chords (cos 15° of its radius)', `nearest ${f2(arc.min)} ≥ ${f2(lo)} (a straight walk: ${f2(Math.min(arc.r0, arc.rc) * Math.cos(da * Math.PI / 360))})`); }
   const P1 = W.debug(a0.id).siege, c1 = P1.camp;
