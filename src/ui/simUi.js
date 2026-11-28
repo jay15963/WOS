@@ -38,15 +38,24 @@ body.sim-map #simzoom { display: flex; }
   font: 800 26px/1 "Barlow Condensed", "Segoe UI", system-ui, sans-serif; box-shadow: 0 3px 0 rgba(0,0,0,.35); cursor: pointer; touch-action: manipulation; user-select: none; }
 #simzoom button:active { transform: translateY(2px); box-shadow: 0 1px 0 rgba(0,0,0,.35); }
 #simhint { bottom: calc(14px + env(safe-area-inset-bottom)); }
+body.sim-on .wos-notes { padding-top: max(calc(var(--simbar-b, 0px) + 10px), calc(10px + env(safe-area-inset-top, 0px))); } /* (the notices under the bar when it is on top: ui/notify.js) */
 body:not(.sim-map) #simhint { bottom: calc(150px + env(safe-area-inset-bottom)); }
+@media (max-height: 500px) and (min-width: 701px) { /* (a phone lying down: the bar on one line) */
+  #simbar { top: max(4px, env(safe-area-inset-top)); flex-wrap: nowrap; gap: 6px; padding: 3px 6px; font-size: 12px; max-width: calc(100vw - 12px); }
+  #simbar .sb-t { display: none; }
+  #simbar .sb-sp button { min-width: 30px; padding: 4px 4px; touch-action: manipulation; }
+  #simbar .sb-x, #simbar .sb-map { padding: 4px 7px; touch-action: manipulation; }
+  #simzoom { bottom: calc(40px + env(safe-area-inset-bottom)); }
+  #simzoom button { width: 42px; height: 42px; }
+  body:not(.sim-map) #simbar .sb-date { display: none; } /* (the minimap shows the date and the hour) */
+}
 @media (max-width: 700px) {
   #simbar { top: max(4px, env(safe-area-inset-top)); gap: 4px 6px; padding: 4px 6px; font-size: 12px; max-width: calc(100vw - 12px); }
-  #simbar .sb-t { display: none; }
+  #simbar .sb-t, body:not(.sim-map) #simbar .sb-date { display: none; }
   #simbar .sb-sp { order: 5; width: 100%; justify-content: center; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
   #simbar .sb-sp button { min-width: 0; flex: 1 1 0; padding: 6px 2px; touch-action: manipulation; }
   #simbar .sb-x, #simbar .sb-map { padding: 5px 8px; touch-action: manipulation; }
   #simhint { font-size: 12px; padding: 4px 8px; max-width: calc(100vw - 80px); }
-  body:not(.sim-map) #simbar { top: calc(186px + env(safe-area-inset-top)); } /* (the gameplay view: under the HUD's portrait and minimap) */
 }
 `;
 
@@ -76,7 +85,7 @@ export function installSimUI(game) {
 
   const mini = () => game.ui?.minimap || null;
   const playSpan = () => (game.R?.cssW || innerWidth) / ZOOM_MIN; // (the tiles across the gameplay view at its farthest zoom)
-  let drawT = 0, barKey = '', hintKey = '';
+  let drawT = 0, barKey = '', hintKey = '', notesB = '', placeT = 0, placeKey = '';
 
   // ---------- the map view ----------
   const center = (x, y, span) => {
@@ -205,6 +214,29 @@ export function installSimUI(game) {
   }
 
   // ---------- the bar ----------
+  // where it goes: on the map, at the top in the middle; in the gameplay view, between the HUD's corners (the portrait on the
+  // left, the minimap on the right) when it fits there, else under them (a narrow phone). The notices (ui/notify.js) then
+  // start under the bar when it is at the top.
+  function placeBar() {
+    let key = 'top';
+    if (S.view !== 'map') {
+      const hud = document.getElementById('hud'), rc = (c) => { const e = hud?.querySelector(':scope > .' + c); const b = e?.getBoundingClientRect(); return b && b.width > 0 ? b : null; };
+      const L = rc('tl'), R = rc('tr'), W = innerWidth, lft = L ? L.right + 6 : 6, rgt = R ? R.left - 6 : W - 6;
+      const need = Math.min(bar.scrollWidth, 460);
+      if (rgt - lft >= Math.min(need, 300)) key = `gap|${Math.round(lft)}|${Math.round(rgt)}`;
+      else key = `below|${Math.round(Math.max(L?.bottom || 0, R?.bottom || 0) + 6)}`;
+    }
+    if (key !== placeKey) {
+      placeKey = key;
+      const [k, a, b] = key.split('|');
+      const st = bar.style;
+      if (k === 'gap') { st.left = `${(+a + +b) / 2}px`; st.maxWidth = `${+b - +a}px`; st.top = ''; st.flexWrap = 'wrap'; }
+      else if (k === 'below') { st.left = ''; st.maxWidth = ''; st.top = `${a}px`; st.flexWrap = ''; }
+      else { st.left = ''; st.maxWidth = ''; st.top = ''; st.flexWrap = ''; }
+    }
+    const br = bar.getBoundingClientRect(), nb = br.top < 100 ? Math.round(br.bottom) + 'px' : '0px';
+    if (nb !== notesB) { notesB = nb; document.documentElement.style.setProperty('--simbar-b', nb); }
+  }
   function renderBar() {
     const host = game.net.role !== 'guest', p = game.player, map = S.view === 'map', any = S.who.size;
     const list = map ? SPEEDS : SPEEDS.filter((s) => s <= PLAY_MAX);
@@ -216,7 +248,7 @@ export function installSimUI(game) {
     const who = p.ghost ? `<span class="sb-who">Espectador</span>` : `<span class="sb-who">Você é ${esc(S.body?.full || S.body?.name || '')} · ${esc(S.body?.role || '')} nv ${S.body?.level || p.level}</span><button class="sb-x" data-a="leave">Sair do corpo</button>`;
     const others = any ? `<span class="sb-d">${any} num corpo</span>` : '';
     const toMap = map ? '' : `<button class="sb-map" data-a="map">Mapa</button>`;
-    bar.innerHTML = `<span class="sb-t">SIMULAÇÃO</span><span class="sb-d">${esc(game.env.clockString?.() || '')}</span>${toMap}<span class="sb-sp">${btns}</span>${who}${others}`;
+    bar.innerHTML = `<span class="sb-t">SIMULAÇÃO</span><span class="sb-d sb-date">${esc(game.env.clockString?.() || '')}</span>${toMap}<span class="sb-sp">${btns}</span>${who}${others}`;
     bar.querySelectorAll('[data-sp]').forEach((b) => b.addEventListener('click', () => S.setSpeed(+b.dataset.sp)));
     bar.querySelector('[data-a=leave]')?.addEventListener('click', () => S.leave());
     bar.querySelector('[data-a=map]')?.addEventListener('click', () => S.setView('map'));
@@ -243,6 +275,8 @@ export function installSimUI(game) {
       document.body.classList.toggle('sim-ghost', !!g.player.ghost);
       renderBar();
       renderHint();
+      placeT -= dt;
+      if (placeT <= 0) { placeT = 0.25; placeBar(); }
       if (S.view === 'map') {
         drawT -= dt;
         if (drawT <= 0) { drawT = S.speed > 10 ? 0.1 : 0.08; drawMap(); }
