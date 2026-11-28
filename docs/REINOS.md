@@ -1694,6 +1694,38 @@ fora da vista); o vencedor persegue 6 s e fica. Ao fim os dois **reportam** à 3
 batalha por números segue dali com as baixas jogadas (quem debandou perdeu 50–67 %: a 3a quebra quem fica abaixo de
 45 % do que tinha, na primeira ou segunda rodada) e o perdedor vai para casa.
 
+#### Os generais no chão (plano dos exércitos, etapa M7 — `docs/ref/ARMY-AI-PLAN.md`)
+
+A batalha perto dos jogadores agora parece comandada (`game/warfare.js` `battleTick`, os números em `content/soldiers.js`
+`WAR.battle`). `WAR.cmd.on = false` volta ao choque de antes (a infantaria caçando o inimigo mais perto).
+
+- **Postura** (a cada 2 s): força S = soldados que restam (de pé e reservas) × nível, r = S própria / S inimiga, e =
+  (arqueiros + 1) / (arqueiros inimigos + 1). Quem tem a dica `st 'd'` na linha da 3a (o defensor — a etapa M6 escreve; uma
+  linha sem ela conta como `'a'`) e r ≥ 0,6 **segura**; r ≥ 1,2 **ataca**; e ≥ 1,4 segura (deixa os arqueiros
+  trabalharem); senão ataca. Os dois segurando 25 s: o mais forte ataca. Escaramuça e forças de depuração não têm linha:
+  atacam (uma de depuração pode levar `st` no spec). Quem segura fica no seu ponto ("Segurem a linha!"), os arqueiros no
+  alcance; quem ataca avança ("Avançar!").
+- **Saraivada**: quem ataca com pelo menos tantos arqueiros (e ≥ 1) para a 24 tiles da outra linha, os arqueiros passam 8
+  tiles à frente e atiram ("Arqueiros, disparem!") por 15 s ou até a outra linha andar 3 tiles; então a carga ("À carga!").
+- **Choque sem bolo**: as linhas se apertam a 0,4 tile/s até 2,5 tiles entre as âncoras; a infantaria fica no seu posto
+  (luta com quem chega a 5 tiles — o lanceiro a 8, para arremessar —, nunca a mais de 6 do posto); a formação é refeita dos
+  vivos, a retaguarda tapa os buracos; dois soldados inimigos nunca ficam um dentro do outro (`separateFoes`). Só se as
+  linhas virarem um bolo (os centros a < 3 tiles por 30 s) cada um caça o mais perto.
+- **Alas e reserva** (≥ 24 infantes): esquerda (25 % das colunas), centro (50 %), direita (25 %), e 20 % da infantaria
+  (mín. 4) de reserva 10 tiles atrás do centro. Moral da ala = moral da força − 1,2 × (% de baixas da ala − % da linha);
+  abaixo de 45 ela **vacila** (não aperta, os postos tremem; "A ala esquerda vacila!" / "A ala direita vacila!"). A
+  reserva entra uma vez ("Reservas, avante!"): na ala que vacila; ou, com 25 s de choque, diante de uma ala inimiga abaixo
+  de 40; ou, com 60 s, no centro. A debandada da força (< 26) é a de sempre.
+- **Perseguição**: o vencedor persegue 10 s (antes 6), os arqueiros atirando nos que fogem.
+- **Depuração**: `game.warfare.debug(id)` traz `stance` (`st`, `r`, `e`, a dica, a saraivada) e `sec` (as alas e a
+  reserva); `game.warfare.secMorale(id, 'L', 35)` prende a moral de uma ala (testes); `startBattle` aceita `arch` (a parte
+  de arqueiros) e `st` nos specs de depuração.
+- Testes **GC1–GC6**: GC1 o defensor (`st 'd'`, r ≈ 0,9) não sai do lugar até o choque · GC2 30 com metade arqueiros contra
+  30: para a 21–27 tiles por ≥ 8 s, > 10 flechas antes do primeiro golpe · GC3 24 contra 24: ≥ 70 % da infantaria a até
+  5 tiles do posto no começo do choque, nenhum par inimigo a < 0,6 tile por mais de 1 s · GC4 40 contra 40: a ala esquerda
+  a 35 traz a reserva em ≤ 4 s, o convidado ouve "Reservas, avante!" · GC5 os dois segurando: um ataca em ≤ 26 s · GC6
+  (monitor) 60 contra 40 cinco vezes nos números e no chão: o mesmo vencedor.
+
 ### O cerco
 
 Perto de um jogador o cerco é jogado de verdade (`startSiege(spec)` de depuração, ou `materialize` de um exército da 3a

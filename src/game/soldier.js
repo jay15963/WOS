@@ -591,6 +591,26 @@ export function separate(game, list) {
     }
   }
 }
+// two lines in the clash (game/warfare.js, docs/ref/ARMY-AI-PLAN.md C.11 M7): soldiers of the two sides never stand inside
+// each other — a pair closer than FOE_SPACE eases apart (both, unless one is busy at an engine / a ladder); the lines press
+// on each other instead of melting into one heap
+export const FOE_SPACE = 0.64;
+export function separateFoes(game, A, B) {
+  const rr = FOE_SPACE, busy = (q) => !!q.job && !q.job.camp;
+  for (const a of A) {
+    if (a.dead || a.z > 0.5) continue;
+    for (const b of B) {
+      if (b.dead || b.z > 0.5) continue;
+      const dx = b.x - a.x, dy = b.y - a.y;
+      if (Math.abs(dx) > rr || Math.abs(dy) > rr) continue;
+      const d = Math.hypot(dx, dy);
+      if (d >= rr) continue;
+      const ux = d < 1e-3 ? Math.cos(a.id) : dx / d, uy = d < 1e-3 ? Math.sin(a.id) : dy / d, push = (rr - d) * 0.5, ka = busy(a) ? 0 : 1, kb = busy(b) ? 0 : 1;
+      if (ka) npcMove(game, a, -ux * push * (kb ? 1 : 2), -uy * push * (kb ? 1 : 2), solPass);
+      if (kb) npcMove(game, b, ux * push * (ka ? 1 : 2), uy * push * (ka ? 1 : 2), solPass);
+    }
+  }
+}
 export const isPlayer = isPlayerEnt;
 export const liftOfE = (e) => (e.z > 0 ? e.z * STORY_H : 0);
 void allPlayers;

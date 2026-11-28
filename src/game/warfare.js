@@ -28,7 +28,7 @@ import { WAR, CRIES, SHARE } from './content/soldiers.js';
 import { WAR as RW, powerOf } from './content/war.js';
 import { fieldAt, fieldScore, siegeField, siegeFieldScore } from './fieldsite.js';
 import {
-  spawnSoldier, decorateSoldier, soldierLabel, soldierBrain, separate, playerMayHurt, soldierHurt, crestOf, atWar, ownerOf, solNear,
+  spawnSoldier, decorateSoldier, soldierLabel, soldierBrain, separate, separateFoes, playerMayHurt, soldierHurt, crestOf, atWar, ownerOf, solNear,
   FIGHTING, isPlayer, identity, ROLE_OF,
 } from './soldier.js';
 import { siegeTick, siegeSetup, siegeEnd, siegeSuspend, siegeResume, siegeThreat, siegeTowers, siegeStatus, siegeReport, siegeLoad, planWhy } from './siegeAI.js';
@@ -95,6 +95,8 @@ export function installWarfare(game) {
       return true;
     },
     debug: (id) => debugForce(game, id),
+    // tests: a section's morale held at v (null: its own again) — battleTick secTick (M7)
+    secMorale: (id, k, v) => { const F = W.forces.get(id), q = F?.sec?.[k]; if (!q || !LCR.includes(k)) return false; q.ov = v == null ? null : +v; return true; },
     crest: (k) => crestOf(game, k),
     planWhy: () => planWhy(),
   };
@@ -104,10 +106,10 @@ export function installWarfare(game) {
 
 // ---------- the forces (host) ----------
 // the roles of n soldiers: the general first (6+), engineers (sieges), archers, then infantry (spears and swords)
-function rolesOf(n, siege, seed) {
+function rolesOf(n, siege, seed, share = SHARE.archer) {
   const out = [];
   const gen = n >= 6 ? 1 : 0, eng = siege ? clamp(Math.round(n * SHARE.eng), 2, 10) : 0;
-  const arch = Math.round((n - gen - eng) * SHARE.archer);
+  const arch = Math.round((n - gen - eng) * clamp(share, 0, 1)); // (share: a debug force's archers — spec.arch, tests)
   for (let i = 0; i < n; i++) {
     let role;
     if (i < gen) role = 'general';
@@ -188,7 +190,7 @@ function newForce(game, spec, kind) {
   const units = ros ? unitsOf(ros) : null;
   const n0 = ros ? units.filter((u) => !u.dead).length : Math.max(spec.min ?? 4, Math.min(600, spec.n | 0 || 30)); // (min: a skirmish's small sides — game/skirmish.js)
   const lv = Math.max(1, spec.lv | 0 || realmLevelOf(game, k));
-  const U = units || rolesOf(n0, kind === 'siege', hash(game.world.seed | 0, hash(k, +tag || 1)));
+  const U = units || rolesOf(n0, kind === 'siege', hash(game.world.seed | 0, hash(k, +tag || 1)), Number.isFinite(spec.arch) ? spec.arch : SHARE.archer);
   const [x, y] = spec.at || [game.player.x, game.player.y];
   const gd = !!(ros && ros.gen && ros.dead.has(0));
   const F = {
@@ -200,6 +202,8 @@ function newForce(game, spec, kind) {
     // a skirmish (game/skirmish.js): keep = never ends for want of players near, kit = the gear of every soldier, hold = the
     // lines wait for the start, reach = how far it looks for the forces it fights, sk = the match
     keep: !!spec.keep, kit: spec.kit || null, hold: !!spec.hold, reach: spec.reach || 0, sk: spec.sk || null,
+    // (stH: a debug force's stance hint, 'd' / 'a' — an army's is its row's st; none: it attacks — battleTick stance)
+    stH: spec.st === 'd' || spec.st === 'a' ? spec.st : null,
   };
   W.forces.set(id, F);
   W.tagOf.set(tag, id);
@@ -341,6 +345,8 @@ function pairBattle(game, FA, FB) {
     F.bt = bt; F.face = { x: -s * ux, y: -s * uy }; F.fx = F.face.x; F.fy = F.face.y;
     F.deploy = { x: dp.x, y: dp.y };
     F.anchor = { ...F.deploy }; F.phase = 'deploy'; F.t = 0; F.ready = false; F.formT = 0;
+    F.cmd = null; F.sec = null; F.grid = null; // (the ground commander's stance, sections and clash line: new for every battle)
+    for (const m of F.live.values()) { m._sec = null; m._res = false; }
     publish(game, F, true);
   }
   shout(game, FA, `Batalha! O Reino de ${FA.name} enfrenta o Reino de ${FB.name}`, cx, cy);
@@ -510,7 +516,7 @@ function morph(game, F, kind, a) {
   const about = (a?.phase || '').startsWith('siege/');
   if (F.sg && kind === 'battle' && F.kind === 'siege' && about) siegeSuspend(game, F);
   else if (F.sg && !(kind === 'siege' && F.sg.suspended && F.sg.sid === a.target) && !(kind === 'battle' && F.sg.suspended && about)) { siegeEnd(game, F); F.sg = null; }
-  Object.assign(F, { ff: null, slotOf: null, rear: null, bt: null, deploy: null, ready: false, foe: null, path: [], kind, done: false, leaving: false, phase: kind === 'battle' ? 'deploy' : 'march', t: 0, T: 0, repT: 0, spawnWait: null, spawnBurst: null, fieldOk: false, foeGenT: -1e9, evMor: 0, handBack: 0, settled: false });
+  Object.assign(F, { ff: null, slotOf: null, rear: null, bt: null, deploy: null, ready: false, foe: null, path: [], kind, done: false, leaving: false, phase: kind === 'battle' ? 'deploy' : 'march', t: 0, T: 0, repT: 0, spawnWait: null, spawnBurst: null, fieldOk: false, foeGenT: -1e9, evMor: 0, handBack: 0, settled: false, cmd: null, sec: null });
   Object.assign(F, { n0: Math.max(1, F.n), dead: 0, repDead: 0, rallyB: 0, rallyT: 0, sid: a.target >= 0 ? a.target : null, army: a, eng: engObj(a.eng), lv: Math.max(1, a.lv | 0 || F.lv) });
   for (const m of [...F.live.values()]) {
     if (m.dead) continue;
@@ -847,6 +853,9 @@ export function warfareSystem() {
         }
         if (frame & 1) separate(game, list);
         if (F.ff) { const f0 = performance.now(); F.ff.tick(0.8); W.stats.flowMs += performance.now() - f0; }
+        // (two lines in the clash: the soldiers of the two sides kept apart — the lines press, never one heap — M7)
+        if (frame & 1 && F.kind === 'battle' && F.phase === 'clash' && F.foe && tacOn()) { const O = W.forces.get(F.foe); if (O && O.kind === 'battle' && O._list && O._sepF === frame) separateFoes(game, list, O._list); }
+        F._sepF = frame;
         // the soldiers walking away (retired: over the cap, left the army, a rout over): off the ground once nobody sees them
         if (F.away?.size) for (const m of [...F.away.values()]) {
           const now = game.worldTime;
@@ -944,6 +953,7 @@ function restoreSaved(game) {
 }
 function death(game, F, m) {
   const u = F.units[m.soldier.i];
+  if (F.sec && m._sec && F.sec[m._sec]) F.sec[m._sec].lost++; // (its section's losses: the section's morale)
   if (u && !u.dead) { u.dead = true; F.dead++; F.n = Math.max(0, F.n - 1); F.dl?.push(u.i); F.ros?.dead.add(u.i); }
   if (m.soldier.role === 'general' && !F.genDead) {
     F.genDead = true; F.rallyB = 0; // (no more rallies: what the general's shouts held up goes at once)
@@ -1005,31 +1015,176 @@ function morale(game, F) {
 }
 
 // ---------- the field battle ----------
-// the slot of each living soldier in its lines: infantry in front (W wide), the archers behind, the general between
+// The ground commander (docs/ref/ARMY-AI-PLAN.md C.11, M7; off — today's charge into one melee — with content/war.js
+// WAR.cmd.on false): each side's stance (hold / attack) every WAR.battle.stanceEvery s from the strengths (powerOf of what
+// it still has, standing and reserves) and the archers; the volley before the charge; a clash where the lines press on
+// each other and keep their slots (no blob); a left, a centre and a right with their own morale and a reserve that steps
+// in where a wing wavers; the commands shouted (content/soldiers.js CRIES). Skirmish and debug forces have no row: they
+// attack (a debug force may carry a hint: spec.st).
+const tacOn = () => RW.cmd?.on !== false;
+const LCR = ['L', 'C', 'R'], MIRROR = { L: 'R', C: 'C', R: 'L' };
+const archersOf = (G) => { let a = 0; for (const u of G.units) if (!u.dead && u.role === 'archer') a++; return a; };
+const strengthOf = (G) => powerOf(Math.max(0, G.n), G.lv); // (S = (alive + reserve) · lvK: n is both)
+// the stance hint: an army's row st ('d' = defend — set by 3a; a row without it: 'a'), a debug force's spec.st, else none
+function stanceHint(game, F) {
+  const a = F.army ? game.realms?.armies?.get(F.id) : null;
+  if (a) return a.st === 'd' ? 'd' : 'a';
+  return F.stH || null;
+}
+function stance(game, F, O) {
+  const B = WAR.battle, C = F.cmd || (F.cmd = { st: 'attack', r: 1, e: 1, h: null, at: -1e9, stT: -1e9, both: 0, forced: false, vol: null, near: 0, hunt: false });
+  if (!O || F.T - C.at < B.stanceEvery) return C;
+  C.at = F.T;
+  const r = strengthOf(F) / Math.max(1e-6, strengthOf(O)), e = (archersOf(F) + 1) / (archersOf(O) + 1), h = stanceHint(game, F);
+  C.r = r; C.e = e; C.h = h;
+  if (C.forced || F.phase === 'clash') return C; // (forced to attack by a stand-off · in the clash: no more choosing)
+  // 1. a defender holds while it is not far the weaker · 2. much the stronger attacks · 3. many more archers: hold and loose
+  const st = !h ? 'attack' : h === 'd' && r >= B.holdR ? 'hold' : r >= B.attackR ? 'attack' : e >= B.archK ? 'hold' : 'attack';
+  // (a stance stands stanceDwell s before it may change again — no hold / attack flicker by the thresholds; leaving the
+  //  attack ends a volley: the archers back behind the line)
+  if (st !== C.st && F.T - C.stT >= B.stanceDwell) {
+    C.st = st; C.stT = F.T;
+    if (st !== 'attack' && C.vol && C.vol !== 'done') C.vol = 'done';
+    if (F.phase === 'advance') shout(game, F, st === 'hold' ? CRIES.hold : CRIES.advance);
+  }
+  return C;
+}
+// both holding for holdMax s: the stronger attacks (a tie: the one that is not the defender; then the id)
+function breakStandoff(game, F, O) {
+  const a = F.cmd, b = O.cmd;
+  const pick = a.r > b.r + 1e-9 ? F : b.r > a.r + 1e-9 ? O : a.h !== 'd' && b.h === 'd' ? F : b.h !== 'd' && a.h === 'd' ? O : F.id < O.id ? F : O;
+  pick.cmd.forced = true; pick.cmd.st = 'attack'; pick.cmd.stT = pick.T; a.both = b.both = 0;
+  shout(game, pick, CRIES.advance);
+}
+// the slot of each living soldier in its lines: infantry in front (W wide), the archers behind, the general between; in a
+// battle with ≥ secMin infantry the line's columns are the left, the centre and the right (m._sec) and a reserve (m._res)
+// stands reserveBack behind the centre — or, committed, just behind the front rank of the section it went to; at the
+// volley the archers step volleyFront ahead of the line
 function formation(game, F, column = false) {
   const inf = [], arch = [], gen = [];
   for (const m of F.live.values()) { if (m.dead) continue; const r = m.soldier.role; if (r === 'archer') arch.push(m); else if (r === 'general') gen.push(m); else inf.push(m); }
   inf.sort((a, b) => a.soldier.i - b.soldier.i); arch.sort((a, b) => a.soldier.i - b.soldier.i);
   const B = WAR.battle, fx = F.face.x, fy = F.face.y, rx = -fy, ry = fx, ax = F.anchor.x, ay = F.anchor.y;
-  const Wi = column ? 3 : clamp(Math.ceil(inf.length / 2), 5, 16), Wa = column ? 3 : clamp(Math.ceil(arch.length / 2), 4, 14);
-  const rowsI = Math.ceil(inf.length / Wi);
-  const put = (m, c, r, W, back) => { const x = ax + rx * (c - (W - 1) / 2) * B.lineW - fx * (back + r * B.rowD), y = ay + ry * (c - (W - 1) / 2) * B.lineW - fy * (back + r * B.rowD); m._slot = [x, y]; };
-  inf.forEach((m, j) => put(m, j % Wi, Math.floor(j / Wi), Wi, 0));
-  const ab = rowsI * B.rowD + 2.2;
-  arch.forEach((m, j) => put(m, j % Wa, Math.floor(j / Wa), Wa, ab));
+  const S = !column && F.kind === 'battle' && tacOn() ? sections(F, inf) : null, line = S ? S.line : inf;
+  // (the clash: each man keeps his column — lineGrid; before it, the slots by index)
+  const Gd = !column && F.kind === 'battle' && F.phase === 'clash' && tacOn() ? lineGrid(F, line, clamp(Math.ceil(line.length / 2), 5, 16)) : null;
+  const Wi = column ? 3 : Gd ? Gd.W : clamp(Math.ceil(line.length / 2), 5, 16), Wa = column ? 3 : clamp(Math.ceil(arch.length / 2), 4, 14);
+  const rowsI = Gd ? Gd.cols.reduce((p, q) => Math.max(p, q.length), 0) : Math.ceil(line.length / Wi);
+  const put = (m, c, r, W, back, lat = 0) => { const o = (c - (W - 1) / 2) * B.lineW + lat, x = ax + rx * o - fx * (back + r * B.rowD), y = ay + ry * o - fy * (back + r * B.rowD); m._slot = [x, y]; return o; };
+  const nS = Math.max(1, Math.round(Wi * B.secSide)), secOf = (c) => (c < nS ? 'L' : c >= Wi - nS ? 'R' : 'C');
+  if (S) for (const k of LCR) { const q = F.sec[k]; q.n = 0; q.sx = 0; q.sy = 0; q.so = 0; }
+  const place = (m, c, rr) => {
+    if (!S) { m._sec = null; put(m, c, rr, Wi, 0); return; }
+    const k = secOf(c), q = F.sec[k];
+    m._sec = k;
+    // (a wavering section: held back — it does not press — and its slots jitter)
+    const jit = q.waver ? ((hash(m.soldier.i, Math.floor(F.T * 2)) % 1000) / 1000 - 0.5) * 2 * B.jitter : 0;
+    q.so += put(m, c, rr, Wi, q.back + jit, jit);
+    q.n++; q.sx += m._slot[0]; q.sy += m._slot[1];
+  };
+  if (Gd) Gd.cols.forEach((col, c) => col.forEach((m, rr) => place(m, c, rr)));
+  else line.forEach((m, j) => place(m, j % Wi, Math.floor(j / Wi)));
+  const ab = rowsI * B.rowD + 2.2, vol = !column && F.cmd?.vol && F.cmd.vol !== 'done';
+  arch.forEach((m, j) => put(m, j % Wa, Math.floor(j / Wa), Wa, vol ? -B.volleyFront : ab));
   gen.forEach((m) => put(m, 0, 0, 1, Math.max(1.6, ab - 1.4)));
   F.depth = ab + Math.ceil(arch.length / Wa) * B.rowD + 2;
+  if (S) {
+    const V = F.sec.V, res = S.res, Wv = clamp(res.length, 1, 6);
+    for (const k of LCR) { const q = F.sec[k]; q.at = q.n ? [q.sx / q.n, q.sy / q.n] : null; q.lat = q.n ? q.so / q.n : 0; }
+    // (the reserve: behind the centre; committed — at the section it went to, just behind its front rank, between its men)
+    const tq = V.to ? F.sec[V.to] : null, back = tq ? 0.6 + tq.back : Math.max(B.reserveBack, F.depth + 1), lat = tq ? tq.lat + B.lineW / 2 : 0;
+    let sx = 0, sy = 0;
+    res.forEach((m, j) => { put(m, j % Wv, Math.floor(j / Wv), Wv, back, lat); m._sec = V.to || null; sx += m._slot[0]; sy += m._slot[1]; if (tq) tq.n++; });
+    V.n = res.length; V.at = res.length ? [sx / res.length, sy / res.length] : null;
+    if (!V.to) F.depth = Math.max(F.depth, back + Math.ceil(res.length / Wv) * B.rowD + 2);
+  }
   F.rear = () => [ax - fx * (F.depth + 6), ay - fy * (F.depth + 6)];
   F.slotOf = (u) => [ax - fx * (F.depth + 2) + rx * ((u.i % 7) - 3), ay - fy * (F.depth + 2) + ry * ((u.i % 7) - 3)];
 }
+// the clash's line (F.grid, from the clash's first tick): W columns fixed then, each man keeps his column — one who falls,
+// the men behind him in that column step up a rank (the rear fills the gap, nobody crosses the line); a newcomer (a
+// soldier come on the ground, a reserve no longer apart) goes to the rear of the shortest column; a column emptied: the
+// rear man of a column beside it with two or more steps over, else the line closes up — narrower (only ever: each man
+// shifts half a file, none crosses the line)
+function lineGrid(F, line, W0) {
+  let G = F.grid;
+  if (!G) { G = F.grid = { W: Math.max(1, Math.min(W0, line.length)), cols: [] }; for (let c = 0; c < G.W; c++) G.cols.push([]); line.forEach((m, j) => G.cols[j % G.W].push(m)); return G; }
+  const now = new Set(line), have = new Set();
+  for (const col of G.cols) { for (let r = col.length - 1; r >= 0; r--) if (!now.has(col[r])) col.splice(r, 1); for (const m of col) have.add(m); }
+  const mid = (G.W - 1) / 2;
+  for (const m of line) {
+    if (have.has(m)) continue;
+    let b = 0;
+    for (let c = 1; c < G.W; c++) { const p = G.cols[c].length, q = G.cols[b].length; if (p < q || (p === q && Math.abs(c - mid) < Math.abs(b - mid))) b = c; }
+    G.cols[b].push(m);
+  }
+  for (let c = 0; c < G.W; c++) {
+    if (G.cols[c].length) continue;
+    let b = -1;
+    for (const e of [c - 1, c + 1]) if (b < 0 && e >= 0 && e < G.W && G.cols[e].length >= 2) b = e;
+    if (b >= 0) G.cols[c].push(G.cols[b].pop());
+  }
+  if (line.length && G.cols.some((q) => !q.length)) { G.cols = G.cols.filter((q) => q.length); G.W = G.cols.length; }
+  return G;
+}
+// the sections of a battle line: decided once the line has ≥ secMin living infantry before the clash — the reserve
+// (reserve share of them, ≥ reserveMin: the highest indices, picked then) and the line — and kept through the battle's
+// losses until fewer than secOff infantry stand (then one section for good); never ≥ secMin before the clash: one section
+function sections(F, inf) {
+  const B = WAR.battle, row = () => ({ n: 0, lost: 0, m: 100, waver: false, back: 0, at: null, lat: 0, sx: 0, sy: 0, so: 0, cryT: -1e9, ov: null });
+  const S = F.sec || (F.sec = { on: false, gone: false, L: row(), C: row(), R: row(), V: { n: 0, to: null, at: null, made: false, t: -1 } });
+  const off = () => { S.on = false; for (const m of inf) { m._res = false; m._sec = null; } return null; };
+  if (S.gone) return off();
+  if (!S.on) {
+    if (inf.length < B.secMin || (F.phase !== 'deploy' && F.phase !== 'advance')) return off();
+    S.on = true;
+  } else if (inf.length < B.secOff) { S.gone = true; return off(); } // sync-ok: F.sec is host-only (the ground commander)
+  if (!S.V.made) {
+    S.V.made = true;
+    const want = Math.max(B.reserveMin, Math.round(inf.length * B.reserve));
+    for (let j = inf.length - 1, c = 0; j >= 0 && c < want; j--, c++) inf[j]._res = true;
+  }
+  const line = [], res = [];
+  for (const m of inf) (m._res ? res : line).push(m);
+  return { line, res };
+}
+// each tick of the advance and the clash: the sections' morale — the force's less secK × (its loss % − the line's) —,
+// a wing that wavers (below secWaver; steady again 3 above), the reserve committed once (a wavering section · after
+// commitT s of clash an enemy section below secLow: the section facing it · after commitC s: the centre)
+function secTick(game, F, O) {
+  const S = F.sec, B = WAR.battle;
+  if (!S?.on) return;
+  let lost = 0, all = 0;
+  for (const k of LCR) { lost += S[k].lost; all += S[k].lost + S[k].n; }
+  const lineLoss = all ? (lost / all) * 100 : 0, fight = F.phase === 'advance' || F.phase === 'clash';
+  for (const k of LCR) {
+    const q = S[k], sl = q.lost + q.n ? (q.lost / (q.lost + q.n)) * 100 : 0;
+    q.m = q.ov != null ? q.ov : clamp(F.morale - B.secK * (sl - lineLoss), 0, 100);
+    const w = fight && q.n > 0 && (q.waver ? q.m < B.secWaver + 3 : q.m < B.secWaver);
+    if (w && !q.waver && k !== 'C' && game.worldTime - q.cryT > 10) { q.cryT = game.worldTime; shout(game, F, k === 'L' ? CRIES.waverL : CRIES.waverR, q.at?.[0] ?? F.x, q.at?.[1] ?? F.y); }
+    q.waver = w;
+    q.back = w && F.phase === 'clash' ? Math.min(4, q.back + B.press * WAR.tick) : Math.max(0, q.back - B.press * WAR.tick);
+  }
+  const V = S.V;
+  if (V.to || !V.n || !fight) return;
+  let to = LCR.filter((k) => S[k].waver && S[k].n > 0).sort((a, b) => S[a].m - S[b].m)[0] || null;
+  if (!to && F.phase === 'clash' && F.t > B.commitT && O?.sec?.on) { const e = LCR.filter((k) => O.sec[k].n > 0 && O.sec[k].m < B.secLow).sort((a, b) => O.sec[a].m - O.sec[b].m)[0]; if (e) to = MIRROR[e]; }
+  if (!to && F.phase === 'clash' && F.t > B.commitC) to = 'C';
+  if (!to) return;
+  V.to = to; V.t = F.T;
+  shout(game, F, CRIES.reserve, V.at?.[0] ?? F.x, V.at?.[1] ?? F.y);
+}
 function battleTick(game, F) {
-  const W = game.warfare, O = W.forces.get(F.foe), B = WAR.battle, bt = F.bt, sp = WAR.speed;
+  const W = game.warfare, O = W.forces.get(F.foe), B = WAR.battle, bt = F.bt, sp = WAR.speed, tac = tacOn();
   if (!O) { if (F.phase !== 'won' && F.phase !== 'rout') setPhase(game, F, 'won'); }
   // the enemy's direction (it moves)
   if (O && F.phase !== 'rout') { const dx = O.anchor.x - F.anchor.x, dy = O.anchor.y - F.anchor.y, d = Math.hypot(dx, dy) || 1; if (d > 4) F.face = { x: dx / d, y: dy / d }; F.fx = F.face.x; F.fy = F.face.y; }
   const moveAnchor = (tx, ty, v) => { const dx = tx - F.anchor.x, dy = ty - F.anchor.y, d = Math.hypot(dx, dy); if (d < 0.3) return true; const s = Math.min(d, v * WAR.tick); F.anchor.x += (dx / d) * s; F.anchor.y += (dy / d) * s; return false; };
+  // (toward the other line, stopping `stop` tiles short of its anchor)
+  const toward = (stop, v) => { if (!O) return; const dx = O.anchor.x - F.anchor.x, dy = O.anchor.y - F.anchor.y, d = Math.hypot(dx, dy) || 1; if (d > stop) moveAnchor(O.anchor.x - (dx / d) * stop, O.anchor.y - (dy / d) * stop, v); };
   // the line keeps up with its slowest: the anchor waits while the soldiers are far behind their slots
   const lag = () => { let far = 0, c = 0; for (const m of F.live.values()) { if (m.dead || !m._slot || m.state === 'chase') continue; c++; if (Math.hypot(m._slot[0] - m.x, m._slot[1] - m.y) > 3) far++; } return c ? far / c : 0; };
+  const dist = () => (O ? Math.hypot(O.anchor.x - F.anchor.x, O.anchor.y - F.anchor.y) : 99);
   switch (F.phase) {
     case 'march': {
       formation(game, F, true);
@@ -1049,32 +1204,68 @@ function battleTick(game, F) {
       F.formT = L < 0.35 ? (F.formT || 0) + WAR.tick : 0; F.lag = L;
       const ready = L < 0.2 || F.formT > 12 || F.t > 60;
       F.ready = ready;
-      if (ready && !F.hold && (!O || O.ready || O.phase === 'advance' || O.phase === 'clash') && F.t > 3) setPhase(game, F, 'advance', CRIES.charge); // (hold: a skirmish's countdown)
+      if (ready && !F.hold && (!O || O.ready || O.phase === 'advance' || O.phase === 'clash') && F.t > 3) { // (hold: a skirmish's countdown)
+        const C = tac ? stance(game, F, O) : null;
+        setPhase(game, F, 'advance', !tac ? CRIES.charge : C.st === 'hold' ? CRIES.hold : CRIES.advance);
+      }
       break;
     }
     case 'advance': {
+      if (!tac) {
+        formation(game, F);
+        const d = dist();
+        if (d > B.charge * 2 && lag() < 0.35) moveAnchor(bt.cx, bt.cy, sp.walk * 0.62);
+        orders(game, F, 'slot', { eng: 4, archerEng: WAR.archer.range });
+        if (d < B.charge * 2 + 1 || (O && O.phase === 'clash')) setPhase(game, F, 'clash', CRIES.charge);
+        break;
+      }
+      const C = stance(game, F, O), d = dist();
+      // (both holding: the stand-off breaks after holdMax s)
+      if (O && C.st === 'hold' && O.cmd?.st === 'hold' && O.phase === 'advance') { C.both += WAR.tick; if (C.both >= B.holdMax) breakStandoff(game, F, O); }
+      else C.both = 0;
+      // the volley: an attacking side with as many archers stops volley tiles from the other line, its archers in front,
+      // until volleyT s have gone by or the other line moved on (volleyMove) — then the charge
+      if (C.st === 'attack' && O && C.vol !== 'done') {
+        if (C.vol) { if (F.T - C.vol.t0 >= B.volleyT || Math.hypot(O.anchor.x - C.vol.ox, O.anchor.y - C.vol.oy) > B.volleyMove) { C.vol = 'done'; shout(game, F, CRIES.charge); } }
+        else if (C.e >= 1 && d <= B.volley + 0.5) { C.vol = { t0: F.T, ox: O.anchor.x, oy: O.anchor.y }; shout(game, F, CRIES.volley); }
+      }
       formation(game, F);
-      const d = O ? Math.hypot(O.anchor.x - F.anchor.x, O.anchor.y - F.anchor.y) : 99;
-      if (d > B.charge * 2 && lag() < 0.35) moveAnchor(bt.cx, bt.cy, sp.walk * 0.62);
-      orders(game, F, 'slot', { eng: 4, archerEng: WAR.archer.range });
-      if (d < B.charge * 2 + 1 || (O && O.phase === 'clash')) setPhase(game, F, 'clash', CRIES.charge);
+      const volley = !!C.vol && C.vol !== 'done';
+      if (C.st === 'attack' && !volley && lag() < 0.35) toward(C.vol !== 'done' && C.e >= 1 ? B.volley : B.charge * 2, sp.walk * 0.62);
+      orders(game, F, 'slot', { eng: 4, archerEng: volley ? WAR.archer.range * WAR.archer.volleyK : WAR.archer.range });
+      secTick(game, F, O);
+      if ((C.st === 'attack' && !volley && d < B.charge * 2 + 1) || (O && O.phase === 'clash')) setPhase(game, F, 'clash', CRIES.charge);
       break;
     }
     case 'clash': {
-      formation(game, F);
-      for (const m of F.live.values()) {
-        if (m.dead) continue;
-        const r = m.soldier.role;
-        if (r === 'archer' || r === 'general') { m.order = { k: 'slot', x: m._slot[0], y: m._slot[1], fx: F.face.x, fy: F.face.y, eng: r === 'archer' ? WAR.archer.range : 3 }; continue; }
-        // infantry: the nearest foe anywhere; none left near — toward the other line
-        m.order = { k: 'hunt', eng: 30, x: O ? O.anchor.x : F.anchor.x, y: O ? O.anchor.y : F.anchor.y };
+      if (!tac) {
+        formation(game, F);
+        for (const m of F.live.values()) {
+          if (m.dead) continue;
+          const r = m.soldier.role;
+          if (r === 'archer' || r === 'general') { m.order = { k: 'slot', x: m._slot[0], y: m._slot[1], fx: F.face.x, fy: F.face.y, eng: r === 'archer' ? WAR.archer.range : 3 }; continue; }
+          // infantry: the nearest foe anywhere; none left near — toward the other line
+          m.order = { k: 'hunt', eng: 30, x: O ? O.anchor.x : F.anchor.x, y: O ? O.anchor.y : F.anchor.y };
+        }
+        break;
       }
+      const C = stance(game, F, O), d = dist();
+      if (C.vol !== 'done') C.vol = 'done'; // (the archers back behind the line)
+      formation(game, F);
+      // the press: toward the other line until the anchors are `near` apart (a holding side: once the other is at it)
+      if (O && (C.st === 'attack' || d <= B.charge)) toward(B.near, d > 6 ? sp.walk * 0.8 : B.press);
+      // (the lines melted into one heap anyway — the middles within blobR for blobT s: every man for himself)
+      if (O) { C.near = Math.hypot(F.x - O.x, F.y - O.y) < B.blobR ? C.near + WAR.tick : 0; if (C.near >= B.blobT) C.hunt = true; }
+      clashOrders(F, O, C);
+      secTick(game, F, O);
       break;
     }
     case 'won': {
       formation(game, F);
-      // a short pursuit, then the lines stand; the battle ends after a while
-      for (const m of F.live.values()) { if (m.dead) continue; m.order = F.t < 6 && m.soldier.role !== 'general' && m.soldier.role !== 'archer' ? { k: 'hunt', eng: 18 } : { k: 'slot', x: m._slot[0], y: m._slot[1], fx: F.face.x, fy: F.face.y, eng: 5 }; }
+      // a short pursuit (wonT s: the infantry after the runners, the archers loosing at their range), then the lines
+      // stand; the battle ends after a while
+      const pT = tac ? B.wonT : 6;
+      for (const m of F.live.values()) { if (m.dead) continue; const r = m.soldier.role; m.order = F.t < pT && r !== 'general' && r !== 'archer' ? { k: 'hunt', eng: 18 } : { k: 'slot', x: m._slot[0], y: m._slot[1], fx: F.face.x, fy: F.face.y, eng: tac && r === 'archer' && F.t < pT ? WAR.archer.range : 5 }; }
       if (F.t > B.endT) { bt.end = 1; endBattle(game, F); }
       break;
     }
@@ -1103,13 +1294,30 @@ function battleTick(game, F) {
     bt.winner = Wn?.id || null;
   }
 }
-// every living soldier to its slot (archers with their range)
+// the clash's orders: the infantry keep their slots and fight what comes within slotEng (spears spearEng: the throw), never
+// past slotLeash from it — the line holds, the rear fills the gaps (the formation from the living); the reserve not
+// committed stands; archers loose at their range; the general by the standard; hunt only when the lines melted (C.hunt)
+function clashOrders(F, O, C) {
+  const B = WAR.battle, V = F.sec?.on ? F.sec.V : null;
+  for (const m of F.live.values()) {
+    if (m.dead || !m._slot) continue;
+    const r = m.soldier.role;
+    if (C.hunt && r !== 'archer' && r !== 'general') { m.order = { k: 'hunt', eng: B.huntEng, x: O ? O.anchor.x : F.anchor.x, y: O ? O.anchor.y : F.anchor.y }; continue; }
+    const res = V && m._res && !V.to;
+    const eng = r === 'archer' ? WAR.archer.range : r === 'general' || res ? 3 : m.wprof?.type === 'spear' ? B.spearEng : B.slotEng;
+    const leash = r === 'archer' ? 0 : r === 'general' || res ? 4 : B.slotLeash;
+    const o = m.order && m.order.k === 'slot' ? m.order : (m.order = { k: 'slot' });
+    o.x = m._slot[0]; o.y = m._slot[1]; o.fx = F.face.x; o.fy = F.face.y; o.eng = eng; o.run = false; o.leash = leash;
+  }
+}
+// every living soldier to its slot (archers with their range; the reserve not committed only fights what is on it)
 function orders(game, F, k, { eng = 4, archerEng = WAR.archer.range * 0.8 } = {}) {
+  const V = F.sec?.on && F.kind === 'battle' ? F.sec.V : null;
   for (const m of F.live.values()) {
     if (m.dead || !m._slot) continue;
     const r = m.soldier.role;
     const O = m.order && m.order.k === k ? m.order : (m.order = { k });
-    O.k = k; O.x = m._slot[0]; O.y = m._slot[1]; O.fx = F.face.x; O.fy = F.face.y; O.eng = r === 'archer' ? archerEng : eng; O.run = false; O.leash = r === 'archer' ? 0 : 9;
+    O.k = k; O.x = m._slot[0]; O.y = m._slot[1]; O.fx = F.face.x; O.fy = F.face.y; O.eng = r === 'archer' ? archerEng : V && m._res && !V.to ? Math.min(eng, 3) : eng; O.run = false; O.leash = r === 'archer' ? 0 : 9;
   }
 }
 function endBattle(game, F) {
@@ -1189,6 +1397,9 @@ function debugForce(game, id) {
     x: r2(F.x), y: r2(F.y), anchor: F.anchor ? { x: r2(F.anchor.x), y: r2(F.anchor.y) } : null, t: r2(F.t ?? 0), away: F.away?.size || 0, leaving: !!F.leaving, done: !!F.done,
     live: F.live ? [...F.live.values()].map((m) => ({ nid: m.nid, i: m.soldier.i, role: m.soldier.role, x: r2(m.x), y: r2(m.y), z: r2(m.z || 0), lv: m.lv | 0, hp: Math.round(m.hp), dead: !!m.dead, order: m.order?.k || null, foe: m.foe ? (m.foe.nid || (m.foe.pid ? 'p:' + m.foe.pid : 'player')) : null, act: m.action?.type || null, state: m.state })) : [],
     siege: F.kind === 'siege' ? siegeStatus(game, F) : null,
+    // (the ground commander, M7: the stance — hold / attack, r, e, the hint, the volley — and the sections)
+    stance: F.cmd ? { st: F.cmd.st, r: r2(F.cmd.r), e: r2(F.cmd.e), h: F.cmd.h, vol: F.cmd.vol === 'done' ? 'done' : F.cmd.vol ? 'on' : null, both: r2(F.cmd.both), forced: !!F.cmd.forced, hunt: !!F.cmd.hunt } : null,
+    sec: F.sec ? { on: F.sec.on, ...Object.fromEntries(LCR.map((k) => { const q = F.sec[k]; return [k, { n: q.n, lost: q.lost, m: Math.round(q.m), waver: q.waver, back: r2(q.back), at: q.at ? q.at.map(r2) : null }]; })), V: { n: F.sec.V.n, to: F.sec.V.to, at: F.sec.V.at ? F.sec.V.at.map(r2) : null } } : null,
   };
 }
 export { siegeLoad };

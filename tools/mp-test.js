@@ -15669,6 +15669,366 @@ def('WA7', {
   await t.checkDigest(H, G);
 });
 
+// =====================================================================================================
+// GC — the ground commanders (docs/ref/ARMY-AI-PLAN.md M7, C.11): each side's stance (a defender holds, the stronger
+// attacks, the side with the archers holds and looses; a stand-off breaks after 25 s), the volley before the charge, a clash
+// where the lines press and keep their slots (no heap), the left / centre / right with their morale and a reserve that
+// steps in where a wing wavers, the commands shouted; a parity monitor between the numbers and the ground
+// =====================================================================================================
+// BF4's ground: two other kingdoms at war (the shim), the players east of the start village beside the field
+async function gcField(t, dy = 18) {
+  const { H, G, MH, MG } = await pairCtx(t);
+  const s = await btVillage(t, H, MH, G, MG);
+  const [ka, kb] = btKingdoms(H, s);
+  t.need(ka != null && kb != null, 'two other kingdoms on the landmass');
+  await warShim(t, H, G, [[ka, kb]]);
+  const cx = s.x + s.r + 60, cy = s.y + 8;
+  await btStand(t, H, MH, G, MG, cx, cy + dy);
+  return { H, G, MH, MG, s, ka, kb, cx, cy, W: H.game.warfare };
+}
+// a debug battle on that ground (a: west, b: east — each spec over { n 30, lv 5 }; arch: its archers' share, st: a stance hint)
+function gcBattle(t, g, a = {}, b = {}) {
+  const { H, W, ka, kb, cx, cy } = g;
+  const [FA, FB] = W.startBattle({ k: ka, n: 30, lv: 5, at: [cx - 26, cy], ...a }, { k: kb, n: 30, lv: 5, at: [cx + 26, cy], ...b });
+  t.defer(() => { for (const F of [FA, FB]) if (W.forces.has(F.id)) W.dematerialize(F.id); H.game.net.flush(); });
+  return [FA, FB];
+}
+const gcAD = (F, O) => Math.hypot(F.anchor.x - O.anchor.x, F.anchor.y - O.anchor.y);
+const gcSt = (H, F) => { const d = H.game.warfare.debug(F.id); return d ? `${F.id} ${d.phase} n${d.n} mor ${d.morale} ${d.stance ? `${d.stance.st} r ${d.stance.r} e ${d.stance.e} h ${d.stance.h} vol ${d.stance.vol}${d.stance.forced ? ' forced' : ''}` : 'no stance'}` : `${F.id} gone`; };
+// a row-backed battle (HV2's meeting, bfMeet) whose rows carry the stance hint st 'd' on `ids` (M6 writes it: until then a
+// test hook — every row put in the host's map for those ids gets st 'd'; st is no part of the row's digest)
+function gcHint(t, H, ids) {
+  const M = RZ(H).armies, set0 = M.set;
+  M.set = function (k, v) { if (v && ids.includes(k)) v.st = 'd'; return set0.call(this, k, v); };
+  for (const id of ids) { const a = M.get(id); if (a) a.st = 'd'; }
+  t.defer(() => { M.set = set0; for (const id of ids) { const a = M.get(id); if (a) delete a.st; } });
+}
+
+def('GC1', {
+  title: 'GC: the defender holds — a row-backed battle whose defending side (st d, r ≈ 0.9) stands in its line while the other comes on (plan GC1)',
+  src: 'village', timeout: 480000,
+  expected: 'HV2\'s meeting (two places of the two kingdoms joined by the same road, cmd 0, the players 40 tiles off the road\'s middle), 44 against ~40 tuned so that the second\'s strength is ≈ 0.9 of the first\'s; the second\'s row carries the stance hint st \'d\' (a test hook until M6 writes it). On the ground the defender\'s stance is hold (rule 1: d and r ≥ 0.6) and its anchor moves < 3 tiles from its deploy point until the other side\'s clash; the other side attacks (r < 1.2: by rule 4, or after the 25 s stand-off) and reaches the clash; digest equal',
+  api: 'game/warfare.js battleTick (stance / breakStandoff / advance: a holding side stands), debug(id).stance, content/soldiers.js WAR.battle.holdR / attackR / archK / holdMax',
+}, async (t) => {
+  const { H, G, MH, MG } = await pairCtx(t);
+  const r = await nearWar(t, { H, G });
+  const W = H.game.warfare, RH = r.RH;
+  let A = null, B = null;
+  const m = await bfMeet(t, H, G, MH, MG, r, {
+    na: 44, nb: 40,
+    onLaunch: (a, b) => {
+      A = a; B = b;
+      const pa = RH.dbg.power(a.id), p1 = RH.dbg.power(b.id) / Math.max(1, hvRow(H, b.id).n), nb = Math.max(8, Math.round((0.9 * pa) / Math.max(1e-6, p1)));
+      H.game.net.emit('realm.army', { a: { ...hvRow(H, b.id), n: nb, n0: nb } }); H.game.net.flush();
+      gcHint(t, H, [b.id]);
+    },
+  });
+  t.note(`${A.id} ${hvRow(H, A.id)?.n} (power ${f2(RH.dbg.power(A.id))}) against ${B.id} ${hvRow(H, B.id)?.n} (power ${f2(RH.dbg.power(B.id))})`);
+  await t.waitFor(() => [A, B].every((q) => W.forces.get(q.id)?.kind === 'battle'), 6000 + RT(), 'both forces on the ground as a battle', () => `${m.st(A)} | ${m.st(B)}`);
+  const FA = W.forces.get(A.id), FB = W.forces.get(B.id), d0 = { ...FB.deploy };
+  let moved = 0, holdSeen = false, stB = null;
+  const w = t.watch(() => {
+    if (W.forces.get(FA.id) !== FA || W.forces.get(FB.id) !== FB || FA.phase === 'clash' || FA.kind !== 'battle') return;
+    moved = Math.max(moved, Math.hypot(FB.anchor.x - d0.x, FB.anchor.y - d0.y));
+    if (FB.cmd?.st === 'hold') holdSeen = true;
+    if (FB.cmd) stB = { st: FB.cmd.st, r: f2(FB.cmd.r), h: FB.cmd.h };
+  }, 50);
+  await t.waitFor(() => FA.phase === 'clash' || W.forces.get(FA.id) !== FA, 120000, 'the attacker reaches the clash', () => `${gcSt(H, FA)} | ${gcSt(H, FB)} · ${f2(gcAD(FA, FB))} apart`);
+  w.stop();
+  t.log(`defender ${JSON.stringify(stB)} · attacker ${gcSt(H, FA)}`);
+  t.check(holdSeen && stB?.h === 'd' && +stB.r >= 0.6 && +stB.r < 1.2, 'the defender (st d, r in 0.6–1.2) holds', JSON.stringify(stB));
+  t.check(FA.phase === 'clash', 'the other side attacks and reaches the clash', gcSt(H, FA));
+  t.check(moved < 3, 'the defender\'s anchor moved < 3 tiles before the clash', `${f2(moved)} tiles`);
+  await t.checkDigest(H, G);
+});
+
+def('GC2', {
+  title: 'GC: the volley — the side with the archers stops short of the other line and looses before the charge (plan GC2)',
+  src: 'village', timeout: 240000,
+  expected: 'BF4\'s ground; game.warfare.startBattle of 30 (archer share 0.5 — spec arch) against 30 (share 0.1, the stance hint st d: it holds); the archers\' side attacks with e ≥ 1: its anchor stops volley (24) tiles from the other\'s, its archers step ahead of its line and loose (Arqueiros, disparem!) — the anchor stays 21–27 tiles from the other\'s for ≥ 8 s, and > 10 of its arrows hit soldiers of the other side before the first melee blow between them; then the charge; digest equal',
+  api: 'game/warfare.js battleTick (advance: the volley — WAR.battle.volley / volleyT / volleyMove / volleyFront, archers at range × volleyK), formation (the archers in front), newForce (spec.arch, spec.st)',
+}, async (t) => {
+  const g = await gcField(t), { H, G, W } = g;
+  const hurt0 = W.onHurt, ids = [];
+  let arrows = 0, arrowsB = 0, melee = null;
+  t.defer(() => { W.onHurt = hurt0; });
+  W.onHurt = (m, src) => {
+    const Fm = W.forceOfEnt(m), Fs = src?.soldier ? W.forceOfEnt(src) : null;
+    if (!melee && Fm && Fs && Fm !== Fs && ids.includes(Fm.id) && ids.includes(Fs.id)) {
+      if (src.soldier.role === 'archer') { if (Fs.id === ids[0]) arrows++; else arrowsB++; } else melee = `${src.soldier.role} of ${Fs.id} at T ${f2(Fs.T)}`;
+    }
+    return hurt0(m, src);
+  };
+  const cries = [];
+  t.on(G, 'warcry', (e) => cries.push(e.text));
+  const [FA, FB] = gcBattle(t, g, { arch: 0.5 }, { arch: 0.1, st: 'd' });
+  ids.push(FA.id, FB.id);
+  const arch = (F) => F.units.filter((u) => u.role === 'archer').length;
+  t.note(`archers ${arch(FA)} / ${arch(FB)} of 30`);
+  let band = 0, best = 0, prevT = null, volOn = false;
+  const w = t.watch(() => {
+    if (melee || W.forces.get(FA.id) !== FA || W.forces.get(FB.id) !== FB) return;
+    const d = gcAD(FA, FB), now = H.game.worldTime;
+    if (FA.cmd?.vol && FA.cmd.vol !== 'done') volOn = true;
+    if (d >= 21 && d <= 27) { band += prevT == null ? 0 : now - prevT; best = Math.max(best, band); } else band = 0;
+    prevT = now;
+  }, 50);
+  await t.waitFor(() => melee || !W.forces.has(FA.id) || ['rout', 'won'].includes(FA.phase), 120000, 'the first melee blow between the lines', () => `${gcSt(H, FA)} | ${gcSt(H, FB)} · ${f2(gcAD(FA, FB))} apart · arrows ${arrows}/${arrowsB}`);
+  w.stop();
+  t.log(`volley: ${f2(best)} s within 21–27 tiles · arrows of A ${arrows}, of B ${arrowsB} before ${melee}`);
+  t.check(volOn, 'the archers\' side volleyed (stance attack, e ≥ 1)', gcSt(H, FA));
+  t.check(best >= 8, 'its anchor held 21–27 tiles from the other\'s for ≥ 8 s', `${f2(best)} s`);
+  t.check(arrows > 10, '> 10 of its arrows landed before the first melee blow', `${arrows} (melee: ${melee})`);
+  await t.waitFor(() => cries.includes('Arqueiros, disparem!'), 3000 + RT(), 'the guest heard "Arqueiros, disparem!"', () => cries.slice(-4).join(' · '));
+  await t.checkDigest(H, G);
+});
+
+def('GC3', {
+  title: 'GC: the line holds — in the clash the infantry keep their slots and the two sides never stand inside each other (plan GC3)',
+  src: 'village', timeout: 240000,
+  expected: 'BF4\'s ground; game.warfare.startBattle 24 against 24. In the first 10 s of the clash (both sides in clash), in every look ≥ 70 % of the infantry (spears, swords) of both sides are within 5 tiles of their slot (the line presses at 0.4 t/s until the anchors are 2.5 apart, slots with eng 5, leash 6); over the clash no two soldiers of the two sides have their centres < 0.6 tiles apart for more than 1 s (soldier.js separateFoes); from 10 s to 40 s of the clash (≥ 3 deaths in it) no infantryman\'s slot jumps more than 3 tiles (about its line\'s anchor) between two looks — the men keep their columns, the rear fills the gap (lineGrid); digest equal',
+  api: 'game/warfare.js battleTick (clash: the press — WAR.battle.press / near) / clashOrders (slotEng / slotLeash / spearEng, hunt only after blobT) / formation / lineGrid / warfareSystem (separateFoes), game/soldier.js separateFoes / FOE_SPACE',
+}, async (t) => {
+  const g = await gcField(t), { H, G, W } = g;
+  const [FA, FB] = gcBattle(t, g, { n: 24 }, { n: 24 });
+  await t.waitFor(() => FA.phase === 'clash' && FB.phase === 'clash', 120000, 'both lines in the clash', () => `${gcSt(H, FA)} | ${gcSt(H, FB)} · ${f2(gcAD(FA, FB))} apart`);
+  const t0 = H.game.worldTime, inf = (m) => m.soldier.role === 'spear' || m.soldier.role === 'sword';
+  const share = [], close = new Map(), prevS = new Map();
+  let worst = 0, worstP = '', jump = 0, jumpP = '', dead10 = null;
+  const alive = (F) => (W.forces.get(F.id) === F ? [...F.live.values()].filter((m) => !m.dead && (m.z || 0) < 0.5) : []);
+  const w = t.watch(() => {
+    const now = H.game.worldTime;
+    if (FA.phase !== 'clash' && FB.phase !== 'clash') return;
+    if (now - t0 <= 10) {
+      let c = 0, n = 0;
+      for (const F of [FA, FB]) for (const m of alive(F)) { if (!inf(m) || !m._slot) continue; n++; if (Math.hypot(m._slot[0] - m.x, m._slot[1] - m.y) <= 5) c++; }
+      if (n) share.push(c / n);
+    } else {
+      // (10–40 s: each infantryman's slot about its line's anchor — the largest jump between two looks)
+      if (dead10 == null) dead10 = FA.dead + FB.dead;
+      for (const F of [FA, FB]) for (const m of alive(F)) {
+        if (!inf(m) || !m._slot) continue;
+        const rx = m._slot[0] - F.anchor.x, ry = m._slot[1] - F.anchor.y, p = prevS.get(m);
+        if (p && now - p[2] < 0.5) { const d = Math.hypot(rx - p[0], ry - p[1]); if (d > jump) { jump = d; jumpP = `${F.id} ${m.soldier.role} ${m.soldier.i} at ${f2(now - t0)} s`; } }
+        prevS.set(m, [rx, ry, now]);
+      }
+    }
+    const P = alive(FA), Q = alive(FB), seen = new Set();
+    for (const a of P) for (const b of Q) {
+      if (Math.abs(a.x - b.x) > 0.6 || Math.abs(a.y - b.y) > 0.6 || Math.hypot(a.x - b.x, a.y - b.y) >= 0.6) continue;
+      const key = a.nid + '|' + b.nid;
+      seen.add(key);
+      if (!close.has(key)) close.set(key, now);
+      const dt = now - close.get(key);
+      if (dt > worst) { worst = dt; worstP = `${a.soldier.role} ${a.state} / ${b.soldier.role} ${b.state}`; }
+    }
+    for (const key of [...close.keys()]) if (!seen.has(key)) close.delete(key);
+  }, 100);
+  await t.waitFor(() => H.game.worldTime - t0 > 10, 20000, '10 s of clash');
+  const low = share.length ? Math.min(...share) : 0, mean = share.length ? share.reduce((p, q) => p + q, 0) / share.length : 0;
+  t.log(`in the first 10 s of the clash: ${share.length} looks, the share of infantry within 5 tiles of its slot — mean ${f2(mean)}, lowest ${f2(low)}`);
+  t.check(share.length >= 20 && low >= 0.7, '≥ 70 % of the infantry within 5 tiles of their slots in every look', `lowest ${f2(low)} · mean ${f2(mean)} · ${share.length} looks`);
+  await t.waitFor(() => !W.forces.has(FA.id) || ['rout', 'won'].includes(FA.phase) || H.game.worldTime - t0 > 40, 60000, 'the clash goes on (40 s) or ends');
+  w.stop();
+  const deaths = FA.dead + FB.dead - (dead10 ?? FA.dead + FB.dead);
+  t.log(`10–40 s of the clash: ${deaths} deaths · the largest slot jump ${f2(jump)} tiles (${jumpP})`);
+  t.check(worst <= 1, 'no hostile pair < 0.6 tiles apart for more than 1 s', `longest ${f2(worst)} s (${worstP})`);
+  t.check(deaths >= 3, '≥ 3 deaths from 10 s on (the slots tested with gaps to fill)', `${deaths}`);
+  t.check(jump <= 3, 'no infantryman\'s slot jumps > 3 tiles as the others fall (they keep their columns)', `${f2(jump)} tiles (${jumpP})`);
+  await t.checkDigest(H, G);
+});
+
+def('GC4', {
+  title: 'GC: the reserve — a wing that wavers brings the reserve in, and the guest hears "Reservas, avante!" (plan GC4)',
+  src: 'village', timeout: 240000,
+  expected: 'BF4\'s ground; game.warfare.startBattle 40 against 40 (≥ 24 infantry: the line in a left, a centre and a right, a reserve of 20 % behind the centre). Once A advances, the left section\'s morale is held at 35 (test hook game.warfare.secMorale): within 4 s the reserve commits to it (debug sec.V.to L), its slots go to that section (≤ 3 tiles from the section\'s middle) and its soldiers walk toward it — toward the foe in front of it; the guest receives the shouts "A ala esquerda vacila!" and "Reservas, avante!" (war.cry); digest equal',
+  api: 'game/warfare.js formation / sections / secTick (secK / secWaver / commit), debug(id).sec, secMorale (test hook), content/soldiers.js CRIES.reserve / waverL',
+}, async (t) => {
+  const g = await gcField(t, 22), { H, G, W } = g;
+  const cries = [];
+  t.on(G, 'warcry', (e) => cries.push(e.text));
+  const [FA, FB] = gcBattle(t, g, { n: 40 }, { n: 40 });
+  const sec = () => W.debug(FA.id)?.sec;
+  await t.waitFor(() => sec()?.on && sec().V.n >= 4 && ['advance', 'clash'].includes(FA.phase), 90000, 'A advances with its sections and its reserve', () => `${gcSt(H, FA)} · ${JSON.stringify(sec())}`);
+  const s0 = sec();
+  t.log(`A's line: L ${s0.L.n} · C ${s0.C.n} · R ${s0.R.n} · reserve ${s0.V.n} at ${f2(Math.hypot(s0.V.at[0] - s0.C.at[0], s0.V.at[1] - s0.C.at[1]))} tiles behind the centre`);
+  t.check(s0.V.to == null && Math.hypot(s0.V.at[0] - s0.C.at[0], s0.V.at[1] - s0.C.at[1]) >= 8, 'the reserve stands behind the centre, not committed', JSON.stringify(s0.V));
+  const resMid = () => { let x = 0, y = 0, n = 0; for (const m of FA.live.values()) if (!m.dead && m._res) { x += m.x; y += m.y; n++; } return n ? [x / n, y / n] : null; };
+  t.need(W.secMorale(FA.id, 'L', 35), 'the left section\'s morale held at 35');
+  const tK = H.game.worldTime;
+  await t.waitFor(() => sec()?.V.to, 4000, 'within 4 s the reserve commits', () => JSON.stringify(sec()));
+  const s1 = sec(), dt = H.game.worldTime - tK, p0 = resMid();
+  t.check(s1.V.to === 'L', 'to the wavering left', `${s1.V.to} after ${f2(dt)} s`);
+  await t.sleep(600);
+  const s2 = sec();
+  t.check(s2.V.at && s2.L.at && Math.hypot(s2.V.at[0] - s2.L.at[0], s2.V.at[1] - s2.L.at[1]) <= 3, 'its slots at the left section (≤ 3 tiles from its middle)', JSON.stringify({ V: s2.V.at, L: s2.L.at }));
+  await t.sleep(2500);
+  const s3 = sec(), p1 = resMid();
+  t.check(p0 && p1 && s3.L.at && Math.hypot(p1[0] - s3.L.at[0], p1[1] - s3.L.at[1]) < Math.hypot(p0[0] - s3.L.at[0], p0[1] - s3.L.at[1]) - 1, 'its soldiers walk toward that section (and its foe)', JSON.stringify({ from: p0?.map(f2), to: p1?.map(f2), L: s3.L.at }));
+  await t.waitFor(() => cries.includes('Reservas, avante!'), 3000 + RT(), 'the guest received "Reservas, avante!"', () => cries.slice(-5).join(' · '));
+  t.check(cries.includes('A ala esquerda vacila!'), 'and "A ala esquerda vacila!"', cries.slice(-5).join(' · '));
+  W.secMorale(FA.id, 'L', null);
+  await t.checkDigest(H, G);
+});
+
+def('GC5', {
+  title: 'GC: a stand-off breaks — two row-backed sides that both hold (st d) do not wait for ever: one attacks within 26 s (plan GC5)',
+  src: 'village', timeout: 480000,
+  expected: 'HV2\'s meeting (48 against 40, cmd 0; the players 40 tiles off the road\'s middle), both rows with the stance hint st \'d\' (a test hook until M6 writes it): on the ground both sides hold (rule 1: r ≥ 0.6) once in advance; within 26 s of both holding one of them — the stronger — attacks (WAR.battle.holdMax 25: forced) and its anchor moves on the other; digest equal',
+  api: 'game/warfare.js battleTick (stance / breakStandoff — holdMax), debug(id).stance',
+}, async (t) => {
+  const { H, G, MH, MG } = await pairCtx(t);
+  const r = await nearWar(t, { H, G });
+  const W = H.game.warfare;
+  let A = null, B = null;
+  const m = await bfMeet(t, H, G, MH, MG, r, { na: 48, nb: 40, onLaunch: (a, b) => { A = a; B = b; gcHint(t, H, [a.id, b.id]); } });
+  await t.waitFor(() => [A, B].every((q) => W.forces.get(q.id)?.kind === 'battle'), 6000 + RT(), 'both forces on the ground as a battle', () => `${m.st(A)} | ${m.st(B)}`);
+  const FA = W.forces.get(A.id), FB = W.forces.get(B.id);
+  await t.waitFor(() => FA.phase === 'advance' && FB.phase === 'advance' && FA.cmd?.st === 'hold' && FB.cmd?.st === 'hold', 90000, 'both sides hold in advance', () => `${gcSt(H, FA)} | ${gcSt(H, FB)}`);
+  const t0 = H.game.worldTime, a0 = { A: { ...FA.anchor }, B: { ...FB.anchor } };
+  await t.waitFor(() => FA.cmd?.st === 'attack' || FB.cmd?.st === 'attack' || FA.phase === 'clash', 40000, 'one side attacks', () => `${gcSt(H, FA)} | ${gcSt(H, FB)} · ${f2(H.game.worldTime - t0)} s`);
+  const dt = H.game.worldTime - t0, X = FA.cmd?.st === 'attack' ? FA : FB, Y = X === FA ? FB : FA;
+  t.log(`after ${f2(dt)} s: ${gcSt(H, X)} attacks · ${gcSt(H, Y)}`);
+  t.check(dt <= 26, 'one side attacks within 26 s of both holding', `${f2(dt)} s`);
+  t.check(X.cmd.forced && X.cmd.r >= Y.cmd.r - 1e-6, 'the stronger one (forced by the stand-off)', `${f2(X.cmd.r)} vs ${f2(Y.cmd.r)}`);
+  const s0 = X === FA ? a0.A : a0.B;
+  await t.waitFor(() => Math.hypot(X.anchor.x - s0.x, X.anchor.y - s0.y) > 3 || X.phase === 'clash', 15000, 'its line moves on the other', () => `${gcSt(H, X)} moved ${f2(Math.hypot(X.anchor.x - s0.x, X.anchor.y - s0.y))}`);
+  await t.checkDigest(H, G);
+});
+
+def('GC6', {
+  title: 'GC: parity monitor (not gating) — 60 against 40 by numbers and on the ground, five times: the same winner (plan GC6)',
+  src: 'village', timeout: 900000,
+  expected: 'Five runs each way. By numbers (WR4\'s harness: Valadestra and Rabelonia at war, two places joined by the same road both ways, 60 against 40 launched head-on far from the players, the clock skipped): the winner and each side\'s loss %. On the ground (BF4\'s ground: game.warfare.startBattle 60 against 40 — a new roster seed each run; WAR.battle.maxT 60 s to bound the run: the weaker gives way then): the winner and the loss %. Logged; it fails only if the winner (the 60 or the 40) differs between the two layers in ≥ 3 of the 5 runs; digest equal',
+  api: 'game/realms.js battleRound / endBattle (numbers), game/warfare.js battleTick (ground)',
+}, async (t) => {
+  const { H, G, MH, MG } = await pairCtx(t);
+  const RH = RZ(H);
+  // by numbers (far from the players)
+  await wrQuiet(t, H, G);
+  H.game.net.emit('realm.rel', { a: VAL, b: RAB, rel: 'war', by: VAL, why: 'debug' }); H.game.net.flush();
+  let PA = null, PB = null;
+  for (const p of frontOf(H, VAL, RAB).slice(0, 10)) { PB = frontOf(H, RAB, VAL).slice(0, 10).find((q) => sameWay(H, p, q)) || null; if (PB) { PA = p; break; } }
+  t.need(PA && PB, 'two enemy places joined by the same road both ways');
+  const num = [];
+  for (let k = 0; k < 5; k++) {
+    H.game.net.emit('realm.army', { gar: [[PA.id, 150], [PB.id, 150]] }); H.game.net.flush();
+    const n0 = RH.nn | 0, a = RH.dbg.launch(PA.id, PB.id, 60), b = RH.dbg.launch(PB.id, PA.id, 40);
+    H.game.net.flush();
+    t.need(a && b, 'both armies launched');
+    let won = null;
+    for (let i = 0; i < 80 && !won; i++) { wrSkip(H, 0.25); await t.sleep(150); won = RH.news.filter((q) => q[0] > n0).find((q) => q[3] === 'won') || null; }
+    const ra = RH.armies.get(a.id), rb = RH.armies.get(b.id);
+    num.push({ win: won ? (won[4] === VAL ? 60 : 40) : 0, la: Math.round(100 * (1 - (ra?.n ?? 0) / 60)), lb: Math.round(100 * (1 - (rb?.n ?? 0) / 40)) });
+    for (const q of [a, b]) H.game.net.emit('realm.army', { del: q.id });
+    H.game.net.flush();
+    await t.sleep(200);
+  }
+  await wrQuiet(t, H, G);
+  // on the ground
+  const s = await btVillage(t, H, MH, G, MG);
+  const [ka, kb] = btKingdoms(H, s);
+  t.need(ka != null && kb != null, 'two other kingdoms on the landmass');
+  await warShim(t, H, G, [[ka, kb]]);
+  const cx = s.x + s.r + 60, cy = s.y + 8;
+  await btStand(t, H, MH, G, MG, cx, cy + 20);
+  const { C } = await btMods(H), old = C.WAR.battle.maxT;
+  C.WAR.battle.maxT = 60;
+  t.defer(() => { C.WAR.battle.maxT = old; });
+  const W = H.game.warfare, gnd = [];
+  for (let k = 0; k < 5; k++) {
+    const [F60, F40] = W.startBattle({ k: ka, n: 60, lv: 5, at: [cx - 26, cy] }, { k: kb, n: 40, lv: 5, at: [cx + 26, cy] });
+    t.defer(() => { for (const F of [F60, F40]) if (W.forces.has(F.id)) W.dematerialize(F.id); H.game.net.flush(); });
+    let res = null;
+    await t.waitFor(() => { if (!res && [F60, F40].some((F) => F.phase === 'rout')) res = { win: F60.phase === 'rout' ? 40 : 60, la: Math.round((100 * F60.dead) / 60), lb: Math.round((100 * F40.dead) / 40) }; return res; }, 150000, `ground run ${k + 1}: one side routs`, () => `${gcSt(H, F60)} | ${gcSt(H, F40)}`);
+    gnd.push(res);
+    await t.waitFor(() => !W.forces.has(F60.id) && !W.forces.has(F40.id), 40000, 'the battle ends (both forces gone)');
+  }
+  const diff = num.filter((q, i) => q.win !== gnd[i].win).length;
+  t.log(`by numbers: ${num.map((q) => `${q.win} won (loss ${q.la} % / ${q.lb} %)`).join(' · ')}`);
+  t.log(`on the ground: ${gnd.map((q) => `${q.win} won (loss ${q.la} % / ${q.lb} %)`).join(' · ')}`);
+  t.check(diff < 3, 'the winner differs between the layers in fewer than 3 of 5 runs (a monitor: only this gates)', `${diff} of 5 differ — numbers ${num.map((q) => `${q.win}:${q.la}/${q.lb}%`).join(' ')} · ground ${gnd.map((q) => `${q.win}:${q.la}/${q.lb}%`).join(' ')}`);
+  await t.checkDigest(H, G);
+});
+
+def('GC7', {
+  title: 'GC: the stance — leaving the attack ends the volley (the archers back behind the line), and a stance stands 8 s before it changes again',
+  src: 'village', timeout: 240000,
+  expected: 'BF4\'s ground; GC2\'s battle (30 with archer share 0.5 against 30 with 0.1 and st d). Once A volleys (its archers ahead of its line), its hint turns to d (rule 1: hold): within 4 s it holds, its volley is over (stance vol done) and its archers\' slots stand behind its infantry\'s; its hint back to none at once (rule: attack) — it attacks again only 8–10.5 s after it began to hold (WAR.battle.stanceDwell 8), then reaches the clash; digest equal',
+  api: 'game/warfare.js stance (stanceDwell, the volley ended on leaving the attack) / formation (the archers behind the line once the volley is done), content/soldiers.js WAR.battle.stanceDwell',
+}, async (t) => {
+  const g = await gcField(t), { H, G, W } = g;
+  const [FA, FB] = gcBattle(t, g, { arch: 0.5 }, { arch: 0.1, st: 'd' });
+  const volOn = () => FA.cmd?.vol && FA.cmd.vol !== 'done';
+  await t.waitFor(() => volOn() || ['clash', 'rout', 'won'].includes(FA.phase), 90000, 'A volleys', () => `${gcSt(H, FA)} | ${gcSt(H, FB)} · ${f2(gcAD(FA, FB))} apart`);
+  t.need(volOn(), 'A volleys before the clash', gcSt(H, FA));
+  FA.stH = 'd'; // (its hint: defend — r ≈ 1 ≥ holdR: rule 1, hold)
+  await t.waitFor(() => FA.cmd.st === 'hold', 4000, 'within 4 s A holds', () => gcSt(H, FA));
+  const tH = FA.cmd.stT;
+  FA.stH = null; // (no hint: attack — but not before stanceDwell)
+  await t.sleep(400);
+  const proj = (m) => (m._slot[0] - FA.anchor.x) * FA.face.x + (m._slot[1] - FA.anchor.y) * FA.face.y;
+  const L = [...FA.live.values()].filter((m) => !m.dead && m._slot), mean = (q) => (q.length ? q.reduce((p, m) => p + proj(m), 0) / q.length : 0);
+  const ar = L.filter((m) => m.soldier.role === 'archer'), inf = L.filter((m) => m.soldier.role === 'spear' || m.soldier.role === 'sword');
+  t.check(FA.cmd.vol === 'done', 'its volley is over once it holds', gcSt(H, FA));
+  t.check(ar.length && inf.length && mean(ar) < mean(inf) - 1, 'its archers\' slots behind its infantry\'s', `archers ${f2(mean(ar))} · infantry ${f2(mean(inf))} along its front`);
+  await t.waitFor(() => FA.cmd.st === 'attack', 15000, 'A attacks again', () => `${gcSt(H, FA)} · ${f2(FA.T - tH)} s`);
+  const dw = FA.T - tH;
+  t.log(`held ${f2(dw)} s before it attacked again`);
+  t.check(dw >= 8 - 0.01 && dw <= 10.5, 'the hold stood 8–10.5 s before the stance changed again', `${f2(dw)} s`);
+  await t.waitFor(() => FA.phase === 'clash' || ['rout', 'won'].includes(FA.phase), 60000, 'then the clash', () => `${gcSt(H, FA)} · ${f2(gcAD(FA, FB))} apart`);
+  await t.checkDigest(H, G);
+});
+
+def('GC8', {
+  title: 'GC: the sections last through the losses — a wing that loses its men wavers by itself and the reserve goes to it; the reserve rules 2 and 3 (an enemy wing below 40 after commitT, the centre after commitC)',
+  src: 'village', timeout: 360000,
+  expected: 'BF4\'s ground. 1) 40 against 40, in the clash: the men of A\'s left section killed (combat.killMob — no morale hook; those who step into its files too, up to 3 times), its infantry now below secMin 24: within 4 s its sections are still on, the left wavers (its own morale < 45) and the reserve commits to it (sec.V.to L), the guest hears "A ala esquerda vacila!". 2) a new 40 against 40 with commitT 3, commitC 9 and secWaver 30 (content constants, put back after), B\'s right held at 35 (secMorale — below secLow 40, above secWaver: it does not waver): A\'s reserve commits to its left (facing B\'s right — rule 2) 3–6 s into the clash, B\'s to its centre (rule 3) 9–12 s into it; digest equal',
+  api: 'game/warfare.js sections (kept to secOff) / secTick (the three commit rules) / formation / lineGrid, debug(id).sec, content/soldiers.js WAR.battle.secMin / secOff / commitT / commitC / secLow',
+}, async (t) => {
+  const g = await gcField(t, 22), { H, G, W, MH } = g;
+  const cries = [];
+  t.on(G, 'warcry', (e) => cries.push(e.text));
+  const infOf = (F) => [...F.live.values()].filter((m) => !m.dead && (m.soldier.role === 'spear' || m.soldier.role === 'sword'));
+  {
+    const [FA, FB] = gcBattle(t, g, { n: 40 }, { n: 40 });
+    const sec = () => W.debug(FA.id)?.sec;
+    await t.waitFor(() => FA.phase === 'clash' && FB.phase === 'clash' && sec()?.on && sec().V.n >= 4, 120000, 'both lines in the clash, A with its sections', () => `${gcSt(H, FA)} | ${gcSt(H, FB)} · ${JSON.stringify(sec())}`);
+    t.need(sec().V.to == null, 'A\'s reserve not committed yet', JSON.stringify(sec()));
+    // (the left's men killed — the men who step into its files killed too, up to three times, until it wavers by itself)
+    const n0 = infOf(FA).length;
+    let killed = 0;
+    for (let i = 0; i < 3 && !sec()?.V.to; i++) {
+      for (const m of infOf(FA).filter((q) => q._sec === 'L' && !q._res)) { MH.combat.killMob(H.game, m, null); killed++; }
+      for (let j = 0; j < 15 && !sec()?.V.to; j++) await t.sleep(100);
+    }
+    t.log(`A's left: ${killed} killed · A's infantry ${n0} → ${infOf(FA).length}`);
+    await t.waitFor(() => sec()?.V.to, 4000, 'within 4 s A\'s reserve commits', () => JSON.stringify(sec()));
+    const s1 = sec();
+    t.check(s1.on && infOf(FA).length < 24, 'its sections still on with fewer than 24 infantry', `${infOf(FA).length} infantry · ${JSON.stringify(s1)}`);
+    t.check(s1.V.to === 'L' && s1.L.waver && s1.L.m < 45, 'the left wavers by its own losses and the reserve goes to it', JSON.stringify(s1));
+    await t.waitFor(() => cries.includes('A ala esquerda vacila!'), 3000 + RT(), 'the guest heard "A ala esquerda vacila!"', () => cries.slice(-5).join(' · '));
+    for (const F of [FA, FB]) if (W.forces.has(F.id)) W.dematerialize(F.id);
+    H.game.net.flush();
+    await t.waitFor(() => !W.forces.has(FA.id) && !W.forces.has(FB.id), 20000, 'the first battle gone');
+  }
+  const { C } = await btMods(H), B0 = { commitT: C.WAR.battle.commitT, commitC: C.WAR.battle.commitC, secWaver: C.WAR.battle.secWaver };
+  Object.assign(C.WAR.battle, { commitT: 3, commitC: 9, secWaver: 30 });
+  t.defer(() => Object.assign(C.WAR.battle, B0));
+  const [FA, FB] = gcBattle(t, g, { n: 40 }, { n: 40 });
+  const at = {};
+  const w = t.watch(() => {
+    if (FB.sec?.R && FB.sec.R.ov == null) W.secMorale(FB.id, 'R', 35);
+    for (const F of [FA, FB]) if (!at[F.id] && F.sec?.V?.to) at[F.id] = { to: F.sec.V.to, t: F.phase === 'clash' ? F.t : -1, ph: F.phase };
+  }, 50);
+  await t.waitFor(() => at[FA.id] && at[FB.id], 120000, 'both reserves commit', () => `${gcSt(H, FA)} | ${gcSt(H, FB)} · ${JSON.stringify(at)}`);
+  w.stop();
+  t.log(`A's reserve: ${JSON.stringify(at[FA.id])} · B's: ${JSON.stringify(at[FB.id])}`);
+  t.check(at[FA.id].to === 'L' && at[FA.id].t >= 3 && at[FA.id].t <= 6, 'rule 2: A\'s reserve to the left (facing B\'s right below 40), 3–6 s into the clash', JSON.stringify(at[FA.id]));
+  t.check(at[FB.id].to === 'C' && at[FB.id].t >= 9 && at[FB.id].t <= 12, 'rule 3: B\'s reserve to the centre, 9–12 s into the clash', JSON.stringify(at[FB.id]));
+  await t.checkDigest(H, G);
+});
+
 const ORDER = ['S2', 'S3', 'S4', 'S28', 'S30', 'S24', 'S1', 'S5', 'S6', 'S7', 'S8', 'S9', 'S10', 'S11', 'S12', 'S13', 'S14', 'S15',
   'S16', 'S17', 'S18', 'S19', 'S20', 'S21', 'S22', 'S25', 'S27', 'S23', 'S26', 'S41', 'S29'];
 const BY = Object.fromEntries(S.map((s) => [s.id, s]));
