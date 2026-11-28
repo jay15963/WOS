@@ -52,7 +52,7 @@ export function installWarHud(game) {
     const S = realm.settlements[sid], dist = S ? Math.hypot(game.world.dx(S.x, p.x), S.y - p.y) : Infinity;
     if (type === 'fall') return K && realm.kingdoms[a]?.comp === K.comp ? 1 : 0;
     if (['war', 'peace', 'ally', 'break', 'truce'].includes(type)) return a === hk || b === hk || (near.has(a) && near.has(b)) ? 1 : 0;
-    if (['march', 'siege', 'capture', 'retake', 'lift', 'relief'].includes(type)) return dist < 1500 || a === hk || b === hk || tk === hk ? 1 : 0;
+    if (['march', 'siege', 'capture', 'retake', 'lift', 'relief', 'defend'].includes(type)) return dist < 1500 || a === hk || b === hk || tk === hk ? 1 : 0;
     if (type === 'battle' || type === 'won') return dist < 900 || a === hk || b === hk ? 1 : 0;
     return 0;
   };

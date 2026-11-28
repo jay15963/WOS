@@ -104,7 +104,7 @@ export const WAR = {
     mor: { start: 70, win: 12, lose: -20, take: 10, lift: -10, withdraw: -10, low: 25, cont: 40 }, // campaign morale 0..100
     surviveK: 0.8,       // s(ρ) = sqrt(max(0, 1 − 0.8 / ρ²)): what is left of a winner at odds ρ (ρ ≤ 1: nothing)
     supH: 2, supK: 0.5,  // support: friendly field armies within 2 game hours count half
-    holdK: 1.15,         // terrain: an army within 60 tiles of its own walled place
+    holdK: 1.15,         // terrain: an army within 60 tiles of its own walled place, or in a hold camp (M6: a block)
     campK: 1.1,          // a siege camp past campHours
     takeK: 1.5,          // what a campaign needs: takeK / boldness × the defence
     startK: 1.2,         // what an arrival needs to lay the siege (σ = P / defence)
@@ -114,6 +114,19 @@ export const WAR = {
     waitMax: 8, stick: 1.0, // game hours an army waits at a target for the others coming; utility margin to switch goal
     stayShare: 0.35,     // a capture: what stays (≥ WAR.keep share of the place's most)
     pursuit: 0.15,       // a cmd winner's pursuit: the loser loses pursuit × clamp(ρ − 1, 0, 1) of what is left
+    // M6 — threats, contact, defence, relief (game/realms.js contactPass / kingdomDefend / besiegerThink)
+    avoid: 0.75,         // a cmd march meeting an enemy column (closing, within scout) turns home below these odds (× boldness)
+    engage: 1.1,         // a block is raised only with P × holdK ≥ engage × the enemy's
+    defendStand: 0.5,    // a relief / block within 60 tiles of its place stands (never evades) down to these odds
+    scout: 40, evadeCd: 6, // tiles a column sees another; game hours no new take after an evasion (ec)
+    reliefK: 1.2,        // a relief: 1.2 × (the besiegers + half their support) − the garrison's sally
+    sally: 0.5,          // share of the garrison that sallies to join its relief's battle (and comes back after)
+    reliefEta: 3,        // game hours: a besieger answers a relief this near (stand / storm / lift)
+    lift: [0.9, 1.1],    // its odds r = P × campK / (relief + sally): < 0.9 lift at once, ≥ 1.1 stand, between storm if it can
+    stormK: 1.1,         // (the storm between: aPow ≥ stormK × the defence behind its walls, an opening or towers)
+    alarm: 0.67,         // a place's threat / (WAR.force × its defence) from which the kingdom answers (relief, block, hold)
+    keepThreat: 1.0,     // a threatened place keeps ⌈keepThreat × threat / wallK⌉ (at least) out of every raise
+    blockOut: 10,        // tiles: a block camps this beyond where the enemy would stop (its road outside the place)
   },
 };
 

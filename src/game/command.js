@@ -14,6 +14,7 @@
 //   sigma(P, Dp)          siege odds: power / the defence behind its walls
 //   agr(seed, k)          a kingdom's boldness 0.85..1.15 (offence thresholds ÷, avoidance ×) — derived, never stored
 //   placeValue(o)         what a place is worth to a kingdom · takeScore(value, road) a target's utility
+//   M6 (below): threatWeight · reliefBand · holdPoint · closing
 
 import { WAR } from './content/war.js';
 
@@ -61,3 +62,26 @@ export const agr = (seed, k) => 0.85 + 0.3 * h01(seed | 0, k | 0, 11);
 // o = { kind 'village' | 'castle' | 'city', capital (it is k's capital), own (it was k's at the world's start) }
 export const placeValue = (o) => ({ village: 1, castle: 2, city: 3 }[o.kind] || 1) + (o.capital ? 1 : 0) + (o.goal ? 3 : 0) + (o.own ? 1.5 : 0);
 export const takeScore = (value, road) => value - road / 600;
+
+// ---------- M6: threats, contact, defence, relief (docs/ref/ARMY-AI-PLAN.md C.6, C.8, C.9) ----------
+//   threatWeight(eta)     how much an enemy army eta game hours away weighs on a place (≤ 6 h: 1, ≤ 12 h: 0.6, ≤ 24 h: 0.3)
+//   reliefBand(r)         a besieger's answer to a relief at odds r = P × campK / (relief + sally): 'stand' | 'storm' | 'lift'
+//   holdPoint(c, r, stop) where a block camps: from the place's centre c through the enemy's stop point, r + stopOut + blockOut out
+//   closing(uA, uB, d)    two columns closing in (their headings uA, uB; d from A to B, any length)
+export const threatWeight = (eta) => (!(eta >= 0) ? 0 : eta <= 6 ? 1 : eta <= 12 ? 0.6 : eta <= 24 ? 0.3 : 0);
+export function reliefBand(r) {
+  const L = C().lift || [0.9, 1.1];
+  return r >= L[1] ? 'stand' : r < L[0] ? 'lift' : 'storm';
+}
+// c = [x, y] the place's centre, r its radius, stop = [x, y] the enemy's stop point (unwrapped near c)
+export function holdPoint(c, r, stop) {
+  let ux = stop[0] - c[0], uy = stop[1] - c[1];
+  const l = Math.hypot(ux, uy);
+  if (l < 0.5) { ux = 1; uy = 0; } else { ux /= l; uy /= l; }
+  const d = (r || 20) + WAR.stopOut + (C().blockOut ?? 10);
+  return [c[0] + ux * d, c[1] + uy * d];
+}
+export function closing(uA, uB, d) {
+  const l = Math.hypot(d[0], d[1]) || 1;
+  return ((uA[0] - uB[0]) * d[0] + (uA[1] - uB[1]) * d[1]) / l > 0.3;
+}

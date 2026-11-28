@@ -9,7 +9,7 @@ import { WAR_ICONS } from './warHud.js';
 import { ARMY } from '../game/content/army.js';
 import { meUid, atMural } from '../game/eco.js';
 // the reason of a commander's last decision (game/realms.js: row why — docs/ref/ARMY-AI-PLAN.md M5)
-const WHY_PT = { odds: 'recuou: inimigo forte demais', reinf: 'aguardando reforços', spent: 'exército desgastado', peace: 'paz assinada', cont: 'segue a campanha', goal: 'objetivo cumprido' };
+const WHY_PT = { odds: 'recuou: inimigo forte demais', reinf: 'aguardando reforços', spent: 'exército desgastado', peace: 'paz assinada', cont: 'segue a campanha', goal: 'objetivo cumprido', threat: 'em defesa do reino' };
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const sw = (c) => `<i class="mu-sw" style="background:rgb(${c.join(',')})"></i>`;
@@ -149,10 +149,11 @@ export function armyTab(panels, I) {
     let what;
     if (a.state === 'march' || a.state === 'retreat') {
       const eta = R.etaOf(a);
-      what = a.state === 'retreat' || a.mission === 'return' ? `voltando para ${esc(from.name)}${eta ? ` · ${Math.round(eta.left)} passos, ≈ ${hoursPt(eta.s / hr)}` : ''}` : `${a.mission === 'relief' ? 'socorrendo' : 'marchando sobre'} ${esc(T?.name || '')}${eta ? ` · faltam ${Math.round(eta.left)} passos, chega em ≈ ${hoursPt(eta.s / hr)}` : ''}`;
+      what = a.state === 'retreat' || a.mission === 'return' ? `voltando para ${esc(from.name)}${eta ? ` · ${Math.round(eta.left)} passos, ≈ ${hoursPt(eta.s / hr)}` : ''}` : `${a.mission === 'relief' ? 'socorrendo' : a.mission === 'defend' ? 'marchando em defesa de' : 'marchando sobre'} ${esc(T?.name || '')}${eta ? ` · faltam ${Math.round(eta.left)} passos, chega em ≈ ${hoursPt(eta.s / hr)}` : ''}`;
     } else if (a.state === 'siege') what = `cercando ${esc(T?.name || '')} há ${hoursPt(a.hrs)}${engPt(a.eng) ? ` · ${engPt(a.eng)}` : ' · montando o acampamento'}`;
     else if (a.state === 'battle') { const f = R.armies.get(a.foe); what = `em batalha${f ? ` com o Reino de ${esc(realm.kingdoms[f.k]?.name || '')} (${f.n} soldados)` : ''}`; }
     else if (a.phase === 'wait') what = `aguardando reforços diante de ${esc(T?.name || '')}`;
+    else if (a.phase === 'hold') what = `acampado em defesa de ${esc(T?.name || '')}, barrando o caminho do inimigo`; // (M6: a block's camp)
     else if (a.phase === 'muster') { const n = [...R.armies.values()].filter((q) => q.grp === a.id && q.mission === 'join' && q.state === 'march').reduce((s, q) => s + q.n, 0); what = `reunindo os soldados em ${esc(from.name)} para marchar sobre ${esc(T?.name || '')}${n ? ` · faltam chegar ${n}` : ''}`; }
     else what = 'acampado';
     if (a.cmd && WHY_PT[a.why] && a.phase !== 'wait') what += ` · ${WHY_PT[a.why]}`; // (the general's last decision — game/realms.js armyThink)

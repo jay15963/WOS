@@ -18,7 +18,11 @@
 //                'relieve' | 'wait' | 'return' | '' (the general's goal, kept until done), gs (its place), ga (its army:
 //                the friend awaited), gt (worldTime it was set), why (the last decision's reason), mor (campaign morale
 //                0..100), nd (the power the campaign needs), nk (a march its muster sent at musterWait short of nd: the
-//                share of it accepted, 0.85..1 — 0: all of it) }
+//                share of it accepted, 0.85..1 — 0: all of it); M6: ec (worldTime until which it may not pick a new
+//                take — an evasion's cooldown), st 'a' | 'd' (the stance hint for 3b: d = defend — the side that should
+//                hold: a block, a relief, a siege's camp), sal (garrison soldiers sallying with this relief: they go back
+//                after the battle); goal 'block' (camp across an enemy's road: ga = that enemy) / 'hold' (into the
+//                garrison), mission 'defend', phase 'hold' (a block's camp: v > 0 while it walks from bx, by out to x, y) }
 //   scar  Map sid → worldTime  (a siege there ended: the walls stay broken for a while)
 //   news  [[n, day, hour×10, type, a, b, sid, x]]  the last WAR.news events (mural lists, notices)
 // Ops: realm.start · realm.day · realm.rel · realm.army · realm.wall · realm.capture · realm.fall
@@ -63,7 +67,7 @@ export function ownerAt(game, x, y) {
 export const bump = (game, what = 'v') => { const R = realmsState(game); R.v++; if (what === 'own') R.ov++; if (what === 'rel') R.rv++; };
 
 // ---------- the news (every peer, inside appliers) ----------
-export const NEWS_TYPES = ['war', 'peace', 'ally', 'break', 'truce', 'march', 'siege', 'battle', 'won', 'lift', 'capture', 'retake', 'fall', 'relief'];
+export const NEWS_TYPES = ['war', 'peace', 'ally', 'break', 'truce', 'march', 'siege', 'battle', 'won', 'lift', 'capture', 'retake', 'fall', 'relief', 'defend'];
 function addNews(game, type, a, b, sid = -1, x = 0) {
   const R = realmsState(game);
   const row = [++R.nn, game.env?.dayIndex | 0, Math.round((game.env?.hour ?? 12) * 10), type, a | 0, b | 0, sid | 0, Math.round(num(x))];
@@ -77,7 +81,7 @@ const ENG0 = () => [0, 0, 0, 0];
 export function homeArmy(game, sid, n = null) {
   const s = realmOf(game)?.settlements[sid];
   return { id: 'g' + sid, k: ownerOf(game, sid), home: sid, n: n == null ? Math.round(capOf(s) * WAR.init) : n, n0: 0, lv: 1, state: 'home', target: -1, mission: '', path: null,
-    t0: 0, d0: 0, v: 0, x: s.x, y: s.y, eng: ENG0(), foe: '', since: 0, phase: '', bp: 0, hrs: 0, dw: 0, dn: 0, bn: 0, live: 0, grp: '', gd: 0, bx: 0, by: 0, sd: -1, cmd: 0, goal: '', gs: -1, ga: '', gt: 0, why: '', mor: WAR.cmd?.mor?.start ?? 70, nd: 0, nk: 0 };
+    t0: 0, d0: 0, v: 0, x: s.x, y: s.y, eng: ENG0(), foe: '', since: 0, phase: '', bp: 0, hrs: 0, dw: 0, dn: 0, bn: 0, live: 0, grp: '', gd: 0, bx: 0, by: 0, sd: -1, cmd: 0, goal: '', gs: -1, ga: '', gt: 0, why: '', mor: WAR.cmd?.mor?.start ?? 70, nd: 0, nk: 0, ec: 0, st: 'a', sal: 0 };
 }
 export function cleanArmy(game, o) {
   if (!o || typeof o !== 'object' || typeof o.id !== 'string' || !/^[ga]\w{1,12}$/.test(o.id)) return null;
@@ -103,11 +107,12 @@ export function cleanArmy(game, o) {
   // (the commander — M5: every field has a default, an old save loads as cmd 0)
   a.cmd = o.cmd === 1 ? 1 : 0; a.goal = GOALS.includes(o.goal) ? o.goal : ''; a.gs = S[int(o.gs, -1)] ? int(o.gs) : -1; a.ga = str(o.ga, 14); a.gt = r2(o.gt);
   a.why = str(o.why, 8); a.mor = Math.max(0, Math.min(100, int(o.mor, a.mor))); a.nd = Math.max(0, r2(o.nd)); a.nk = Math.max(0, Math.min(1, r2(o.nk)));
+  a.ec = Math.max(0, r2(o.ec)); a.st = o.st === 'd' ? 'd' : 'a'; a.sal = Math.max(0, int(o.sal)); // (M6: the evade cooldown, the stance hint for 3b, the garrison sallying with a relief)
   return a;
 }
 export const armyRow = (a) => ({ id: a.id, k: a.k, home: a.home, n: a.n, n0: a.n0, lv: a.lv, state: a.state, target: a.target, mission: a.mission, path: a.path ? pathRow(a.path) : null,
-  t0: a.t0, d0: a.d0, v: a.v, x: a.x, y: a.y, eng: a.eng.slice(), foe: a.foe, since: a.since, phase: a.phase, bp: a.bp, hrs: a.hrs, dw: a.dw, dn: a.dn, bn: a.bn, live: a.live, grp: a.grp, gd: a.gd ? 1 : 0, bx: a.bx || 0, by: a.by || 0, sd: a.sd >= 0 ? a.sd : -1,
-  cmd: a.cmd ? 1 : 0, goal: a.goal || '', gs: a.gs >= 0 ? a.gs : -1, ga: a.ga || '', gt: a.gt || 0, why: a.why || '', mor: Number.isFinite(a.mor) ? a.mor : 70, nd: a.nd || 0, nk: a.nk || 0 });
+  t0: a.t0, d0: a.d0, v: a.v, x: a._cx != null ? a._cx : a.x, y: a._cy != null ? a._cy : a.y, eng: a.eng.slice(), foe: a.foe, since: a.since, phase: a.phase, bp: a.bp, hrs: a.hrs, dw: a.dw, dn: a.dn, bn: a.bn, live: a.live, grp: a.grp, gd: a.gd ? 1 : 0, bx: a.bx || 0, by: a.by || 0, sd: a.sd >= 0 ? a.sd : -1,
+  cmd: a.cmd ? 1 : 0, goal: a.goal || '', gs: a.gs >= 0 ? a.gs : -1, ga: a.ga || '', gt: a.gt || 0, why: a.why || '', mor: Number.isFinite(a.mor) ? a.mor : 70, nd: a.nd || 0, nk: a.nk || 0, ec: a.ec || 0, st: a.st === 'd' ? 'd' : 'a', sal: a.sal || 0 });
 function pathRow(p) {
   const o = p.c ? { f: p.f, r: p.r.slice(), t: p.t, c: p.c.slice() } : { f: p.f, r: p.r.slice() };
   if (p.w?.length) { o.w = p.w.slice(); o.s = p.s; }

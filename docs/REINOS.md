@@ -2072,6 +2072,61 @@ em `game/command.js` (puras). `WAR.cmd.on = false` desliga tudo: as linhas com c
   mesmo digest, e o jogo carregado continua (junta e cerca) · CM8 `WAR.cmd.on = false`: a batalha do WR4 e a guarnição da
   metade (WR6) como antes.
 
+### O comandante II: ameaças, contato, defesa e socorro (plano dos exércitos, etapa M6 — `docs/ref/ARMY-AI-PLAN.md`)
+
+Os reinos agora **se defendem** e os generais **evitam a luta perdida**. As regras ficam em `game/realms.js`
+(`contactPass`, `kingdomDefend`, `besiegerThink`, `fieldMerge`), as contas em `game/command.js` (`threatWeight`,
+`reliefBand`, `holdPoint`, `closing`). Tudo só para os exércitos com comandante; `WAR.cmd.on = false` desliga.
+
+- **Campos novos** da linha (save e digest; um save antigo carrega com o padrão): `ec` (até quando, depois de fugir, o
+  exército não escolhe um novo alvo), `st` (`a` ataca, `d` defende: a dica de postura para a batalha no chão — a defesa,
+  o socorro e o acampamento do cerco são `d`), `sal` (soldados da guarnição que saíram com o socorro). Missão `defend`,
+  objetivos `block` (barrar) e `hold` (reforçar a guarnição), fase `hold` (o acampamento que barra a estrada). Notícia
+  nova `defend`: **"O Reino de X marcha em defesa de Y (n soldados)"**.
+- **Contato**: duas colunas de reinos em guerra, marchando uma para a outra a até 40 tiles (as direções das estradas
+  dizem se estão se aproximando): o lado com comandante cujas chances ρ ficam abaixo de 0,75 × ousadia **volta para
+  casa** antes do encontro (**"recuou: inimigo forte demais"**), lembra de quem fugiu e por 6 h não escolhe outro alvo. A
+  mesma conta roda no pensamento da hora contra os inimigos a até 3 h. Um socorro ou uma defesa a até 60 tiles do seu
+  lugar não foge (fica até ρ 0,5); quem já está a 10 tiles luta sempre.
+- **Chegada**: um exército inimigo parado onde a marcha termina (a até 10 tiles, ou o acampamento que barra a estrada a
+  até 45) — a batalha é ali, antes de qualquer cerco.
+- **O mapa de ameaças** (a cada plano do reino, 2 h, antes do ataque): cada lugar soma a força dos exércitos inimigos
+  que vêm para ele ou passam a até 40 tiles, pesada pelo tempo (até 6 h vale inteira, até 12 h 0,6, até 24 h 0,3; um
+  cerco ali vale inteiro); a gravidade é essa ameaça / (1,5 × a defesa). Um lugar ameaçado **guarda** ⌈ameaça /
+  muralha⌉ soldados fora de qualquer campanha (`keepOf`).
+- **A defesa**, do lugar mais grave para baixo (a partir de 0,67):
+  - **cercado** — um **socorro dimensionado para vencer**: 1,2 × (o sitiante + metade do seu apoio) menos a saída da
+    guarnição, descontado o socorro que já vem; quando o dono não tem quem mandar, um **aliado** em guerra com o
+    sitiante manda;
+  - **barrar** — de um lugar do reino a até 1100 tiles de estrada, um exército com força × 1,15 ≥ 1,1 × a do inimigo que
+    chega lá uma hora antes dele: atravessa o lugar e **acampa do outro lado, na estrada do inimigo** (o centro do lugar
+    + raio + 24 tiles na direção de onde o inimigo pararia; terreno 1,15); a batalha acontece ali; depois, os que sobram
+    voltam à guarnição (até o máximo) e o resto vai para casa;
+  - **reforçar** — senão, um exército que caiba na guarnição e, com a muralha, aguente o inimigo; senão, nada (o
+    contador `hopeless`).
+- **A saída da guarnição**: quando o socorro com comandante chega ao acampamento do cerco, **metade da guarnição sai e
+  luta com ele** (na mesma operação: a guarnição cai, o socorro cresce, `sal`); no fim da batalha, ganhe ou perca, os que
+  sobraram dela voltam (`sal × n / n do início`, até o máximo do lugar).
+- **O sitiante diante do socorro** (um cerco com comandante, quando um socorro chega a 3 h): com r = força × 1,1 /
+  (socorro + saída) — r ≥ 1,1 fica no acampamento (`st` d) e luta ali; r < 0,9 **levanta o cerco na hora** ("odds");
+  entre os dois, ataca as muralhas já, se há brecha ou torres e força para isso, senão fica.
+- **Dois exércitos do mesmo reino** com o mesmo alvo a até 10 tiles se juntam no caminho (o menor no maior); o que espera
+  diante do lugar recebe quem ele espera.
+- **Depois de tomar ou chegar** (`continueFrom`): socorrer um lugar do reino ou de um aliado cercado vale 2 × o valor do
+  lugar + 1, se o exército tem a força do socorro.
+- **Mural** (Exército): "marchando em defesa de …", "acampado em defesa de …, barrando o caminho do inimigo"; o aviso
+  da marcha: "Defenda …: marche com o exército".
+- **Depuração**: `dbg.kthink(k)` (a defesa do reino agora), `dbg.threat(k)` → `[[lugar, ameaça, gravidade]]`,
+  `dbg.needRelief(lugar)`, `dbg.holdPoint(lugar, exército)`; `H.stats.kthink`, `kthinkMs`, `hopeless`.
+- Testes **DF1–DF9**: DF1 40 contra 150 na mesma estrada: volta antes dos 10 tiles, uma vez, sem batalha num dia · DF2
+  uma coluna sobre uma vila fraca: o castelo vizinho manda quem barra, acampa a ≤ 5 tiles do ponto, terreno 1,15, a
+  batalha antes do cerco · DF3 o socorro tem a força pedida, metade da guarnição sai com ele e volta depois · DF4 um
+  socorro bem maior a 3 h: o cerco é levantado, sem batalha · DF5 um socorro menor: o sitiante fica, `st` d, e luta no
+  acampamento · DF6 o castelo ameaçado guarda os seus numa campanha vizinha · DF7 o aliado socorre quem não tem
+  soldados · DF8 duas colunas se juntam no caminho; uma espera a outra e cerca com a soma · DF9 o custo: dez dias com
+  tudo ligado (< 1,2 ms por passo, o dia < 6 ms, os pensamentos p95 < 0,3 ms) e um cerco ao vivo dentro dos limites do
+  BT8 (o CM9 do plano: o nome CM9 já era de um teste da revisão da M5).
+
 ### Mira automática, golpes e paredes, caminhos (pedido do dono depois de jogar a escaramuça — vale para o jogo todo)
 
 - **A fila da mira automática** (`combat.js aimClass`): **0** os hostis (monstros, saqueadores, bichos hostis, o soldado
