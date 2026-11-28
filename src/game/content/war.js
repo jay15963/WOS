@@ -127,6 +127,15 @@ export const WAR = {
     alarm: 0.67,         // a place's threat / (WAR.force × its defence) from which the kingdom answers (relief, block, hold)
     keepThreat: 1.0,     // a threatened place keeps ⌈keepThreat × threat / wallK⌉ (at least) out of every raise
     blockOut: 10,        // tiles: a block camps this beyond where the enemy would stop (its road outside the place)
+    // M8 — the kingdoms' strategy (game/realms.js kingdomOffend / declareWar / the daily peace; docs/ref/ARMY-AI-PLAN.md C.10)
+    strategy: true,      // war goals, the offence budget, the declaration check, the peace of the goals (false: the old plans)
+    offMax: 3,           // take campaigns a kingdom keeps going at most (across its wars) …
+    perCampaign: 120,    // … 1 + one per this many soldiers to spare in its places
+    declareRatio: 1.0,   // a war is declared only with the aggressor's power ≥ this × the victim's and its allies' (that reach it)
+    homeRatio: 0.7,      // (the players' kingdom in the pair: this)
+    goalPeace: 0.35,     // + chance a day of peace: a side holds its war goal
+    hopelessPeace: 0.25, // + a side under half the other's power that lost a place in this war
+    stalePeace: 0.10,    // + a war of ≥ 12 days with no place taken between them in 6
   },
 };
 

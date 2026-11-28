@@ -101,7 +101,7 @@ export function realmRelations(panels, I) {
     if (!ri.reach) continue;
     if (ri.r === 'neutral' && !nb && !ri.past && ri.tension == null) continue; // (far away and never met: not listed)
     let cls = ri.r, tag, st;
-    if (ri.r === 'war') { tag = 'Em guerra'; st = `${ri.by === K.id ? 'Declarada por nós' : 'Declarou guerra a nós'} no dia ${ri.since} · cansaço da guerra <span class="wr-bar"><i style="width:${Math.min(100, ri.wa)}%"></i></span> ${ri.wa}%`; }
+    if (ri.r === 'war') { tag = 'Em guerra'; st = `${ri.by === K.id ? 'Declarada por nós' : 'Declarou guerra a nós'} no dia ${ri.since} · cansaço da guerra <span class="wr-bar"><i style="width:${Math.min(100, ri.wa)}%"></i></span> ${ri.wa}%${ri.ga >= 0 && realm.settlements[ri.ga] ? ` · objetivo: ${esc(realm.settlements[ri.ga].name)}` : ''}${ri.gb >= 0 && realm.settlements[ri.gb] ? ` · eles querem ${esc(realm.settlements[ri.gb].name)}` : ''}`; }
     else if (ri.r === 'ally') { tag = 'Aliado'; st = `Aliança desde o dia ${ri.since}: se um for atacado, o outro entra na guerra`; }
     else if (ri.r === 'truce') { tag = 'Trégua'; st = `Paz assinada no dia ${ri.since} · trégua até o dia ${ri.until} (${Math.max(0, ri.until - day)} ${ri.until - day === 1 ? 'dia' : 'dias'})`; }
     else { cls = 'neutral'; tag = 'Em paz'; st = `${nb ? 'Vizinho' : 'Rival distante (sem fronteira)'}${ri.tension != null ? ` · ${tensPt(ri.tension)}` : ''}${ri.past ? ` · ${ri.past} ${ri.past === 1 ? 'guerra' : 'guerras'} no passado` : ''}`; }

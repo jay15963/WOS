@@ -3,7 +3,10 @@
 // these appliers run on every peer and are the only writers of the state below (on game.realms, next to its API):
 //   day, day0          the last diplomacy day the host processed · the world's first one (the grace counts from it)
 //   k0                 the start kingdom (the kingdom of the world's spawn village)
-//   rels  Map 'a.b' → { r: 'war' | 'ally' | 'truce', since (day), by (who declared: −1), wa, wb (war weariness), until (truce) }
+//   rels  Map 'a.b' → { r: 'war' | 'ally' | 'truce', since (day), by (who declared: −1), wa, wb (war weariness), until (truce),
+//                      ga, gb (M8: the war's goals — the place the lower-id / the higher-id kingdom wants: −1 none),
+//                      la, lb, lc (M8: the places the lower-id / the higher-id kingdom lost to the other in this war, the
+//                      day of the last one: −1 — counted by realm.capture, the peace's truce and terms) }
 //   tens  Map 'a.b' → tension 0..100 (neighbours) · past Map 'a.b' → wars fought
 //   own   Map sid → k  (a place taken: its kingdom now; the seed's s.k otherwise) · fallen Set k (kingdoms gone)
 //   armies Map id → army — the home army of every place ('g<sid>', state 'home': its garrison) and the armies in the
@@ -25,7 +28,7 @@
 //                garrison), mission 'defend', phase 'hold' (a block's camp: v > 0 while it walks from bx, by out to x, y) }
 //   scar  Map sid → worldTime  (a siege there ended: the walls stay broken for a while)
 //   news  [[n, day, hour×10, type, a, b, sid, x]]  the last WAR.news events (mural lists, notices)
-// Ops: realm.start · realm.day · realm.rel · realm.army · realm.wall · realm.capture · realm.fall
+// Ops: realm.start · realm.day · realm.rel · realm.army · realm.wall · realm.capture · realm.fall · realm.goal
 // Rows: realmRows / applyRealmRows (snapshot / save `realms`, global), realmDigestRows (digest part `realms`).
 
 import { defineOp } from '../../net/registry.js';
@@ -38,6 +41,8 @@ const int = (v, d = 0) => Math.floor(num(v, d));
 const str = (v, n = 24) => (typeof v === 'string' ? v.slice(0, n) : '');
 const r2 = (v) => Math.round(num(v) * 100) / 100;
 export const relKey = (a, b) => (a < b ? `${a}.${b}` : `${b}.${a}`);
+// (M8: a war goal — a place's sid, else −1)
+const goalSid = (game, v) => { const i = int(v, -1); return realmOf(game)?.settlements[i] ? i : -1; };
 export const STATES = ['home', 'march', 'camp', 'siege', 'battle', 'retreat'];
 export const GOALS = ['take', 'relieve', 'block', 'hold', 'wait', 'return'];
 const realmOf = (game) => game.towns?.realm || null;
@@ -147,7 +152,7 @@ export function realmRows(game) {
   const sortK = (a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
   return {
     day: R.day, day0: R.day0, k0: R.k0, nn: R.nn, nid: R.nid,
-    rel: [...R.rels].map(([k, r]) => [k, r.r, r.since | 0, r.by ?? -1, r.wa | 0, r.wb | 0, r.until | 0]).sort(sortK),
+    rel: [...R.rels].map(([k, r]) => [k, r.r, r.since | 0, r.by ?? -1, r.wa | 0, r.wb | 0, r.until | 0, r.ga ?? -1, r.gb ?? -1, r.la | 0, r.lb | 0, r.lc ?? -1]).sort(sortK),
     tens: [...R.tens].map(([k, t]) => [k, Math.round(t * 10) / 10]).sort(sortK),
     past: [...R.past].map(([k, n]) => [k, n]).sort(sortK),
     own: [...R.own].sort((a, b) => a[0] - b[0]),
@@ -167,7 +172,7 @@ export function applyRealmRows(game, d, reconcile) {
   } else {
     R.day = int(d.day, -1); R.day0 = int(d.day0, -1); R.k0 = int(d.k0, -1); R.nn = int(d.nn); R.nid = int(d.nid);
     R.rels.clear();
-    for (const r of Array.isArray(d.rel) ? d.rel : []) if (Array.isArray(r) && typeof r[0] === 'string' && ['war', 'ally', 'truce'].includes(r[1])) R.rels.set(r[0], { r: r[1], since: int(r[2]), by: int(r[3], -1), wa: int(r[4]), wb: int(r[5]), until: int(r[6]) });
+    for (const r of Array.isArray(d.rel) ? d.rel : []) if (Array.isArray(r) && typeof r[0] === 'string' && ['war', 'ally', 'truce'].includes(r[1])) R.rels.set(r[0], { r: r[1], since: int(r[2]), by: int(r[3], -1), wa: int(r[4]), wb: int(r[5]), until: int(r[6]), ga: goalSid(game, r[7]), gb: goalSid(game, r[8]), la: Math.max(0, int(r[9])), lb: Math.max(0, int(r[10])), lc: int(r[11], -1) }); // (M8: ga / gb — a save from before them: −1; la / lb / lc: 0, 0, −1)
     R.tens.clear();
     for (const r of Array.isArray(d.tens) ? d.tens : []) if (Array.isArray(r) && typeof r[0] === 'string') R.tens.set(r[0], Math.max(0, Math.min(100, num(r[1]))));
     R.past.clear();
@@ -250,8 +255,8 @@ defineOp('realm.day', {
 });
 
 defineOp('realm.rel', {
-  doc: 'Two kingdoms\' relation changes: war (declared by `by`), ally, truce (a peace treaty, until a day) or neutral. Never between kingdoms of different land masses (no ships). Also the debug / test op (§12): realm.rel {a, b, rel}.',
-  args: { a: 'int', b: 'int', rel: "'war'|'ally'|'truce'|'neutral'", by: 'int?', until: 'int?', why: "'declare'|'pact'|'peace'|'break'|'expire'|'fall'|'debug'?", quiet: '0|1?' },
+  doc: 'Two kingdoms\' relation changes: war (declared by `by`; M8: ga = the place a wants of b, gb = the place b wants of a — the war\'s goals), ally, truce (a peace treaty, until a day) or neutral. Never between kingdoms of different land masses (no ships). Also the debug / test op (§12): realm.rel {a, b, rel}.',
+  args: { a: 'int', b: 'int', rel: "'war'|'ally'|'truce'|'neutral'", by: 'int?', until: 'int?', why: "'declare'|'pact'|'peace'|'break'|'expire'|'fall'|'debug'?", quiet: '0|1?', ga: 'sid?', gb: 'sid?' },
   apply(game, a) {
     const R = realmsState(game), realm = realmOf(game), A = int(a.a, -1), B = int(a.b, -1);
     if (!realm || A === B || !realm.kingdoms[A] || !realm.kingdoms[B]) return;
@@ -259,14 +264,15 @@ defineOp('realm.rel', {
     const key = relKey(A, B), old = R.rels.get(key), day = game.env?.dayIndex | 0;
     if (a.rel === 'war') {
       if (old?.r === 'war') return;
-      R.rels.set(key, { r: 'war', since: day, by: num(a.by, -1) === B ? B : A, wa: 0, wb: 0, until: 0 });
-      if (!a.quiet) addNews(game, 'war', num(a.by, -1) === B ? B : A, num(a.by, -1) === B ? A : B);
+      const gA = goalSid(game, a.ga), gB = goalSid(game, a.gb); // (the goals of a / of b: stored for the lower-id / the higher-id)
+      R.rels.set(key, { r: 'war', since: day, by: num(a.by, -1) === B ? B : A, wa: 0, wb: 0, until: 0, ga: A < B ? gA : gB, gb: A < B ? gB : gA, la: 0, lb: 0, lc: -1 });
+      if (!a.quiet) addNews(game, 'war', num(a.by, -1) === B ? B : A, num(a.by, -1) === B ? A : B, num(a.by, -1) === B ? gB : gA); // (the declarer's goal: the news names it)
     } else if (a.rel === 'ally') {
-      R.rels.set(key, { r: 'ally', since: day, by: -1, wa: 0, wb: 0, until: 0 });
+      R.rels.set(key, { r: 'ally', since: day, by: -1, wa: 0, wb: 0, until: 0, ga: -1, gb: -1, la: 0, lb: 0, lc: -1 });
       if (!a.quiet) addNews(game, 'ally', A, B);
     } else if (a.rel === 'truce') {
       if (old?.r === 'war') R.past.set(key, (R.past.get(key) || 0) + 1);
-      R.rels.set(key, { r: 'truce', since: day, by: -1, wa: 0, wb: 0, until: int(a.until, day + WAR.truceDays) });
+      R.rels.set(key, { r: 'truce', since: day, by: -1, wa: 0, wb: 0, until: int(a.until, day + WAR.truceDays), ga: -1, gb: -1, la: 0, lb: 0, lc: -1 });
       if (!a.quiet) addNews(game, 'peace', A, B, -1, int(a.until, day + WAR.truceDays));
     } else {
       if (!old) return;
@@ -276,6 +282,21 @@ defineOp('realm.rel', {
     }
     bump(game, 'rel');
     game.events?.emit('realms', { type: 'rel', a: A, b: B, rel: a.rel });
+  },
+});
+
+// M8 (docs/ref/ARMY-AI-PLAN.md C.10): a war's goal re-aimed (the host's kingdom plan: the old one taken by another kingdom,
+// out of reach — or a war from a save before the goals, or a debug one, with none)
+defineOp('realm.goal', {
+  doc: 'A war\'s goals change (host): ga = the place kingdom a wants of b, gb = the place b wants of a (−1: none; left out: unchanged). Only between two kingdoms at war.',
+  args: { a: 'int', b: 'int', ga: 'sid?', gb: 'sid?' },
+  apply(game, a) {
+    const R = realmsState(game), A = int(a.a, -1), B = int(a.b, -1), r = A === B ? null : R.rels.get(relKey(A, B));
+    if (!r || r.r !== 'war') return;
+    if (a.ga != null) r[A < B ? 'ga' : 'gb'] = goalSid(game, a.ga);
+    if (a.gb != null) r[A < B ? 'gb' : 'ga'] = goalSid(game, a.gb);
+    bump(game, 'rel');
+    game.events?.emit('realms', { type: 'goal', a: A, b: B });
   },
 });
 
@@ -334,6 +355,10 @@ defineOp('realm.capture', {
     const g = R.armies.get('g' + sid) || R.armies.set('g' + sid, homeArmy(game, sid, 0)).get('g' + sid);
     g.k = k; g.n = Math.max(0, int(a.n)); g.state = 'home';
     ownerChanged(game, sid);
+    // (M8: the war's tally — the place lost by `from` to k while they are at war: the peace's terms and truce count it, not
+    //  the news ring, which keeps only the last WAR.news events of the whole world)
+    const w = from >= 0 && from !== k ? R.rels.get(relKey(from, k)) : null;
+    if (w?.r === 'war') { const lo = from < k ? 'la' : 'lb'; w[lo] = (w[lo] | 0) + 1; w.lc = game.env?.dayIndex | 0; bump(game, 'rel'); }
     addNews(game, k === s.k ? 'retake' : 'capture', k, from, sid);
     bump(game, 'own');
     game.events?.emit('realms', { type: 'capture', sid, from, to: k });
